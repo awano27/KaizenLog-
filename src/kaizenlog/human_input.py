@@ -19,11 +19,11 @@ if TYPE_CHECKING:
     from .config import Config
 
 
-HumanKind = Literal["outcome", "next_action", "classification_correction", "cancel"]
+HumanKind = Literal["outcome", "next_action", "work_entry", "work_resume", "personal_rule", "classification_correction", "cancel"]
 HumanStatus = Literal["missing", "loaded", "invalid"]
 ProjectionState = Literal["none", "pending", "applied", "conflict"]
 
-_KINDS = frozenset(("outcome", "next_action", "classification_correction", "cancel"))
+_KINDS = frozenset(("outcome", "next_action", "work_entry", "work_resume", "personal_rule", "classification_correction", "cancel"))
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$", re.ASCII)
 _HEX64 = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
 _TOP_KEYS = frozenset(
@@ -209,7 +209,34 @@ def _operation_from_mapping(raw: object) -> HumanOperation:
 
 def _validate_payload_shape(operation: HumanOperation) -> None:
     payload = operation.payload
-    if operation.kind == "outcome":
+    if operation.kind in {"work_entry", "work_resume"}:
+        if operation.target_key is not None or operation.cancel_operation_id is not None:
+            raise ValueError("作業記録の対象指定が不正です")
+        fields = {"project": 240}
+        if operation.kind == "work_entry":
+            fields.update(outcome=1000, next_action=500)
+            if not payload.get("outcome") and not payload.get("next_action"):
+                raise ValueError("成果か次の一手を入力してください")
+        else:
+            fields.update(source_day=10, source_id=128)
+        if set(payload) != set(fields):
+            raise ValueError("作業記録の項目が不正です")
+        for name, limit in fields.items():
+            value = payload[name]
+            if value != "" and (not _valid_single_line(value, limit) or value.strip() != value
+                                or len(value.splitlines()) != 1):
+                raise ValueError(f"{name} は前後の空白を除いた1行（UTF-8で{limit}バイト以内）で入力してください")
+        if operation.kind == "work_resume":
+            source = date.fromisoformat(payload["source_day"])
+            if (source >= operation.target_day or source.isoformat() != payload["source_day"]
+                    or not _valid_id(payload["source_id"])):
+                raise ValueError("再開元の日付またはIDが不正です")
+    elif operation.kind == "personal_rule":
+        text = payload.get("text")
+        if (set(payload) != {"text"} or not _valid_single_line(text, 500) or text.strip() != text
+                or len(text.splitlines()) != 1 or operation.target_key is not None or operation.cancel_operation_id is not None):
+            raise ValueError("自分のルールは1行（UTF-8で500バイト以内）で入力してください")
+    elif operation.kind == "outcome":
         if set(payload) != {"text"} or not _valid_single_line(payload.get("text"), 1000):
             raise ValueError("outcome payloadが不正です")
         if operation.target_key is not None or operation.cancel_operation_id is not None:
@@ -445,6 +472,14 @@ def _stats_block_keys(cfg: Config, day: date) -> tuple[set[str], bool]:
 
 
 def _validate_external_source(cfg: Config, operation: HumanOperation, day: date) -> str | None:
+    if operation.kind == "work_resume":
+        from .work_history import work_items
+
+        source = load_human_day(cfg, date.fromisoformat(str(operation.payload["source_day"])))
+        if not any(item.project == operation.payload["project"]
+                   and item.operation_id == operation.payload["source_id"] and item.next_action
+                   for item in work_items(source)):
+            return "再開元が変更されています。対象日を再表示してください"
     if operation.kind == "next_action" and operation.payload.get("source") == "kzn":
         source_id = operation.payload.get("source_id")
         entries = load_entries(Path(cfg.memory_path))
@@ -465,6 +500,12 @@ def _source_lock(cfg: Config, operation: HumanOperation, day: date):
     Read-only ``load_human_day`` never enters this context.  KZN reads use the
     existing Memory lock; stats corrections use the completed stats file lock.
     """
+    if operation.kind == "work_resume":
+        # Always acquire the earlier day's lock first.
+        prior = date.fromisoformat(str(operation.payload["source_day"]))
+        with file_lock(lock_path_for(_human_path(cfg, prior))):
+            yield
+        return
     if operation.kind == "next_action" and operation.payload.get("source") == "kzn":
         from .memory import memory_lock
 
@@ -671,34 +712,36 @@ def human_overlay_lines(
     human: HumanDay,
     *,
     source_stats: Mapping[str, object] | None = None,
+    include_work: bool = True,
 ) -> tuple[str, ...]:
     """Return reader-facing human lines without changing measured values."""
     if human.status != "loaded":
         return ()
-    latest: dict[str, HumanOperationRecord] = {}
+    from .work_history import work_items
+
     corrections: dict[tuple[str, str], HumanOperationRecord] = {}
     for record in human.history:
         operation = record.operation
         if not record.active or operation.kind == "cancel":
             continue
-        if operation.kind in {"outcome", "next_action"}:
-            latest[operation.kind] = record
-        elif operation.kind == "classification_correction":
+        if operation.kind == "classification_correction":
             assert operation.target_key is not None
             for field in operation.payload:
                 corrections[(operation.target_key, field)] = record
     lines: list[str] = []
-    if "outcome" in latest:
-        lines.append(f"- 成果（本人入力）: {_escape_projection_text(latest['outcome'].operation.payload['text'])}")
-    if "next_action" in latest:
-        operation = latest["next_action"].operation
-        source = operation.payload.get("source")
-        source_id = operation.payload.get("source_id")
-        provenance = "自由記述" if source == "free_text" else f"KZN {source_id}"
-        lines.append(
-            f"- 次の1件（本人入力・出自: {provenance}）: "
-            f"{_escape_projection_text(operation.payload['text'])}"
-        )
+    for item in work_items(human) if include_work else ():
+        prefix = f"【{_escape_projection_text(item.project)}】" if item.project else ""
+        if item.outcome:
+            lines.append(f"- {prefix}成果（本人入力）: {_escape_projection_text(item.outcome)}")
+        if item.next_action:
+            provenance = f"KZN {item.source_id}" if item.source_id else "自由記述"
+            lines.append(f"- {prefix}次の1件（本人入力・出自: {provenance}）: {_escape_projection_text(item.next_action)}")
+    for record in human.history:
+        if include_work and record.active and record.operation.kind == "personal_rule":
+            lines.append(f"- 自分のルール（本人入力）: {_escape_projection_text(record.operation.payload['text'])}")
+        if record.active and record.operation.kind == "work_resume":
+            data = record.operation.payload
+            lines.append(f"- 再開（本人入力）: {_escape_projection_text(data['project'] or '案件未指定')} / {data['source_day']} の続き")
     for (target_key, field), record in sorted(corrections.items()):
         lines.append(
             _correction_line(
@@ -763,11 +806,11 @@ def _source_stats_snapshot(cfg: Config, day: date) -> tuple[bytes | None, Mappin
     return raw, decoded if isinstance(decoded, Mapping) else None
 
 
-def project_human_day(cfg: Config, day: date, *, expected_revision: int) -> ProjectionResult:
+def project_human_day(cfg: Config, day: date, *, expected_revision: int, create_note: bool = False) -> ProjectionResult:
     """Project one saved HumanDay into its existing daily note.
 
     The human JSON lock is acquired before the Markdown lock.  Note creation is
-    intentionally excluded: a missing note leaves the primary input pending.
+    opt-in for explicit work saves. Ordinary projection leaves missing notes pending.
     """
     try:
         path = _human_path(cfg, day)
@@ -796,9 +839,9 @@ def project_human_day(cfg: Config, day: date, *, expected_revision: int) -> Proj
 
             source_stats_bytes, source_stats = _source_stats_snapshot(cfg, day)
             resolution = resolve_daily_note(cfg, day)
-            if resolution.status == "missing":
+            if resolution.status == "missing" and not create_note:
                 return ProjectionResult("pending", day, human.revision, path, resolution.path, human.projection_digest, "日次ノートがないため本人入力を反映していません")
-            if resolution.status != "selected" or resolution.path is None:
+            if resolution.status not in {"selected", "missing"} or resolution.path is None:
                 return ProjectionResult("conflict", day, human.revision, path, None, human.projection_digest, resolution.reason or "日次ノートを一意に解決できません")
             note_path = resolution.path
 
@@ -808,6 +851,8 @@ def project_human_day(cfg: Config, day: date, *, expected_revision: int) -> Proj
             with store.locked_note(day, expected_resolution=resolution) as (locked_path, content):
                 if locked_path != note_path:
                     return ProjectionResult("conflict", day, human.revision, path, locked_path, human.projection_digest, "日次ノートの解決先が保存待ちの間に変わりました")
+                if content is None and create_note:
+                    content = vault_module.default_frontmatter(day) + "\n"
                 if content is None:
                     return ProjectionResult("pending", day, human.revision, path, note_path, human.projection_digest, "日次ノートがないため本人入力を反映していません")
                 latest_source_bytes, _ = _source_stats_snapshot(cfg, day)

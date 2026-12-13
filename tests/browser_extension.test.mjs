@@ -11,8 +11,9 @@ function source(name) {
   return fs.readFileSync(path.join(root, 'browser-extension', name), 'utf8');
 }
 
-function loadContext(files, chrome) {
+function loadContext(files, chrome, Clock = Date) {
   const context = {
+    Date: Clock,
     chrome, console, URL, setTimeout, clearTimeout,
     location: { href: 'https://chatgpt.com/c/conversation-1' },
   };
@@ -261,6 +262,9 @@ test('background rechecks consent after delayed day-map read before persisting',
 });
 
 test('export keeps buffers until every download reports complete, then prunes only past days', async () => {
+  class ExportDate extends Date {
+    constructor(...args) { super(...(args.length ? args : ['2026-10-15T12:00:00Z'])); }
+  }
   const storage = createStorage({
     saveBody: false,
     eventDayMap: {
@@ -280,7 +284,7 @@ test('export keeps buffers until every download reports complete, then prunes on
       async download(details) { downloads.push(details); return downloads.length; },
     },
   };
-  loadContext(['background.js'], chrome);
+  loadContext(['background.js'], chrome, ExportDate);
   let response;
   const pending = new Promise((resolve) => {
     runtimeOnMessage.listeners[0]({ type: 'kaizenlog_export_now' }, {}, (value) => { response = value; resolve(); });

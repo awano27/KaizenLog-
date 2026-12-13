@@ -31,6 +31,9 @@ function Normalize-Relative([string]$Path) {
 }
 
 function Get-RelativePath([string]$Base, [string]$Target) {
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
+        return [System.IO.Path]::GetRelativePath($Base, $Target)
+    }
     $baseUri = New-Object System.Uri(($Base.TrimEnd("\") + "\"))
     $targetUri = New-Object System.Uri($Target)
     return [System.Uri]::UnescapeDataString($baseUri.MakeRelativeUri($targetUri).ToString()).Replace("/", "\")
@@ -102,9 +105,10 @@ function Add-DeterministicZipFile($Archive, [string]$Source, [string]$EntryName)
 }
 
 function Remove-SafeOutputFile([string]$Output, [string]$Name) {
-    $outputFull = [System.IO.Path]::GetFullPath($Output).TrimEnd("\")
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $outputFull = [System.IO.Path]::GetFullPath($Output).TrimEnd($sep)
     $target = [System.IO.Path]::GetFullPath((Join-Path $outputFull $Name))
-    if (-not $target.StartsWith($outputFull + "\", [System.StringComparison]::OrdinalIgnoreCase)) { throw "Output cleanup escaped OutputDir: $target" }
+    if (-not $target.StartsWith($outputFull + $sep, [System.StringComparison]::Ordinal)) { throw "Output cleanup escaped OutputDir: $target" }
     if (-not (Test-Path -LiteralPath $target)) { return }
     $item = Get-Item -LiteralPath $target -Force
     if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing to remove reparse-point output: $target" }

@@ -1303,6 +1303,7 @@ def _write_resume_handoff(
 ) -> None:
     """target=day+1 が今日以降のときだけ resume 区間を書く（前日 stats から）。"""
     from .resume import build_resume_section
+    from .human_input import load_human_day
     from .vault import ACTIONS_MARKER as _ACT_M
     from .vault import RESUME_MARKER
 
@@ -1326,6 +1327,7 @@ def _write_resume_handoff(
         stats,
         prev_actions_content=prev_actions,
         existing_resume=existing,
+        human_day=load_human_day(cfg, day),
         tz=ZoneInfo(cfg.timezone),
     )
     if not section:
@@ -2702,14 +2704,8 @@ def cmd_monthly(
     write: bool = False,
     as_of: date | None = None,
 ) -> int:
-    """月次実績（effort 合算）。既定は stdout プレビュー。"""
-    from .memory import load_entries
-    from .monthly import (
-        aggregate_monthly,
-        load_month_stats,
-        render_monthly_markdown,
-        write_monthly,
-    )
+    """月次の進捗と計測。既定は stdout プレビュー。"""
+    from .monthly import preview_monthly, write_monthly
 
     tz = ZoneInfo(cfg.timezone)
     today = as_of or datetime.now(tz).date()
@@ -2724,22 +2720,7 @@ def cmd_monthly(
     else:
         year, mon = today.year, today.month
 
-    stats_list = load_month_stats(cfg.stats_path, year, mon)
-    entries = load_entries(cfg.memory_path)
-    rep = aggregate_monthly(stats_list, entries, year=year, month=mon)
-    from .delight_views import load_monthly_human_overlays
-
-    human_overlays = load_monthly_human_overlays(cfg, year, mon)
-    source_stats_by_day = {
-        str(stat.get("day")): stat
-        for stat in stats_list
-        if isinstance(stat, dict) and isinstance(stat.get("day"), str)
-    }
-    body = render_monthly_markdown(
-        rep,
-        human_overlays=human_overlays,
-        source_stats_by_day=source_stats_by_day,
-    )
+    body = preview_monthly(cfg, year, mon)
     from .delight_views import preview_monthly_album, write_monthly_album
     print(body)
     print(preview_monthly_album(cfg, year, mon))
@@ -3053,6 +3034,7 @@ def _auto_write_nippou(cfg: Config, day: date) -> bool:
 
 def cmd_report(cfg: Config, day: date, use_llm: bool, write: bool) -> None:
     from .human_input import load_human_day
+    from .work_history import work_items
 
     tz = ZoneInfo(cfg.timezone)
     store = DailyNoteStore(cfg)
@@ -3075,20 +3057,23 @@ def cmd_report(cfg: Config, day: date, use_llm: bool, write: bool) -> None:
         )
     else:
         stats_list = load_stats(cfg.stats_path, days=1, end_day=day)
-        if not stats_list:
+        human_day = load_human_day(cfg, day)
+        if human_day.status == "invalid":
+            raise SystemExit(f"{day} の本人入力を確認してください。{human_day.reason}")
+        if not stats_list and not work_items(human_day):
             raise SystemExit(
-                f"{day} の統計がありません。先に `kaizenlog generate` を実行してください。"
+                f"{day} の統計がありません。本人入力を保存するか `kaizenlog generate` を実行してください。"
             )
         activity_md = extract_section(content, ACTIVITY_MARKER)
         section = generate_nippou_deterministic(
-            stats_list[0],
+            stats_list[0] if stats_list else {},
             tz,
             intent,
             private_title_patterns=getattr(cfg.privacy, 'private_title_patterns', ()),
             min_block_minutes=cfg.min_block_minutes,
             open_kzn_actions=open_kzn,
             activity_md=activity_md,
-            human_day=load_human_day(cfg, day),
+            human_day=human_day,
         )
 
     print(section)
@@ -4119,6 +4104,8 @@ def build_parser(*, all_commands: bool = True) -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     sub.add_parser('now', help='今日0時から現在までを表示（書き込みなし）')
     home = sub.add_parser("home", help="日誌と毎日の振り返り画面を起動")
+    from .work_cli import add_work_parser
+    add_work_parser(sub)
     home.add_argument("--date", help="対象日 YYYY-MM-DD（省略時は今日）")
     # Keep the global --config form intact while accepting the natural
     # ``kaizenlog home --config PATH`` form as well.  The launcher receives a
@@ -4488,10 +4475,10 @@ def build_parser(*, all_commands: bool = True) -> argparse.ArgumentParser:
     )
 
     if not all_commands:
-        daily = {"run", "today", "done", "goal", "status"}
+        daily = {"home", "work", "run", "today", "done", "goal", "status"}
         parser.description = "今日の記録と改善を確認します。引数なしで today を表示します。"
         parser.epilog = "全コマンド: kaizenlog --help --all"
-        sub.metavar = "{run,today,done,goal,status}"
+        sub.metavar = "{home,work,run,today,done,goal,status}"
         sub._choices_actions = [action for action in sub._choices_actions if action.dest in daily]
     return parser
 
@@ -4685,6 +4672,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "prompts" and getattr(args, "prompts_command", None) == "draft":
         return cmd_prompts_draft(cfg, args)
+
+    if args.command == "work":
+        from .work_cli import run_work
+        return run_work(cfg, args)
 
     from .delight_cli import dispatch
     result = dispatch(cfg, args)

@@ -5,14 +5,14 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from datetime import tzinfo
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from .report import _fmt_minutes, hhmm_from_iso
 
+if TYPE_CHECKING:
+    from .human_input import HumanDay
+
 _KZN_ID_RE = re.compile(r"\b(KZN-\d{8}-\d+)\b")
-_RESUME_ONE_RE = re.compile(
-    r"^(\s*-\s*\[)([ xX])(\]\s*再開1手:.*)$", re.MULTILINE
-)
 
 
 def _parse_end_key(value: object) -> str:
@@ -258,19 +258,19 @@ def _unchecked_kzn_line(actions_content: str | None) -> str | None:
     return f"- 未チェック📌: {len(ids)}件（{', '.join(ids)}）"
 
 
-def _resume_one_checked(existing_resume: str | None) -> bool:
-    if not existing_resume:
-        return False
-    m = _RESUME_ONE_RE.search(existing_resume)
-    if not m:
-        return False
-    return m.group(2).lower() == "x"
+def _resume_checkbox(clue: str, existing_resume: str | None) -> str:
+    """案件や次の一手を変更したら、前の行のチェックを流用しない。"""
+    label = f"再開1手: {clue}"
+    checked = any(
+        line.strip() in (f"- [x] {label}", f"- [X] {label}")
+        for line in (existing_resume or "").splitlines()
+    )
+    return f"- [{'x' if checked else ' '}] {label}"
 
 
 def _resume_one_line(
-    digests: Sequence[Mapping[str, Any]], *, checked: bool
+    digests: Sequence[Mapping[str, Any]], *, existing_resume: str | None
 ) -> str:
-    mark = "x" if checked else " "
     # 再開手がかりが出せる project を優先（空見出し除外と同じ材料）
     clue_proj: str | None = None
     clue_detail: str | None = None
@@ -294,7 +294,7 @@ def _resume_one_line(
         clue = f"{clue_proj}: {clue_detail}"
     else:
         clue = "最終作業ブロックから状態を復元"
-    return f"- [{mark}] 再開1手: {clue}（チェックは保持されます）"
+    return _resume_checkbox(f"{clue}（チェックは保持されます）", existing_resume)
 
 
 def build_resume_section(
@@ -303,43 +303,54 @@ def build_resume_section(
     prev_actions_content: str | None = None,
     existing_resume: str | None = None,
     tz: tzinfo | None = None,
+    human_day: HumanDay | None = None,
 ) -> str | None:
-    """前日 stats から resume 区間本文を組み立てる。データ無しなら None。"""
-    if not isinstance(stats, Mapping):
-        return None
+    """本人の予定と作業記録から再開欄を組み立てる。計測なしの手入力にも対応。"""
+    lines: list[str] = []
+    has_plan = False
+    if human_day is not None:
+        from .human_input import _escape_projection_text
+        from .work_history import work_items
 
-    lines: list[str] = ["## ↩️ きのうの続きから", ""]
-    body_count = 0
+        for item in work_items(human_day):
+            prefix = f"【{_escape_projection_text(item.project)}】" if item.project else ""
+            if item.outcome:
+                lines.append(f"- 到達点（本人入力）: {prefix}{_escape_projection_text(item.outcome)}")
+            if item.next_action:
+                source = f"・KZN {item.source_id}" if item.source_id else ""
+                clue = f"{prefix}{_escape_projection_text(item.next_action)}（本人入力・{item.day}{source}）"
+                lines.append(_resume_checkbox(clue, existing_resume))
+                has_plan = True
+    if not isinstance(stats, Mapping):
+        if not lines:
+            return None
+        stats = {}
 
     last_block = _last_block_line(stats, tz=tz)
     if last_block:
+        if lines:
+            lines.append("")
         lines.append(last_block)
-        body_count += 1
 
     digests = _session_digests(stats)
-    ai_lines = _ai_project_lines(digests, tz=tz)
-    if ai_lines:
-        lines.extend(ai_lines)
-        body_count += 1
-
-    git_lines = _git_lines(stats)
-    if git_lines:
-        lines.extend(git_lines)
-        body_count += 1
+    lines.extend(_ai_project_lines(digests, tz=tz))
+    lines.extend(_git_lines(stats))
 
     unchecked = _unchecked_kzn_line(prev_actions_content)
     if unchecked:
-        if body_count:
+        if lines:
             lines.append("")
         lines.append(unchecked)
-        body_count += 1
 
-    if body_count == 0 and not digests:
+    if not lines:
         return None
 
-    checked = _resume_one_checked(existing_resume)
-    if body_count:
+    lines[:0] = ["## ↩️ きのうの続きから", ""]
+    if not has_plan and (last_block or digests):
+        # 自動の再開文が同じでも、元の作業ブロックやセッションが変わることがある。
+        if existing_resume and not existing_resume.strip().startswith("\n".join(lines) + "\n\n"):
+            existing_resume = None
         lines.append("")
-    lines.append(_resume_one_line(digests, checked=checked))
+        lines.append(_resume_one_line(digests, existing_resume=existing_resume))
 
     return "\n".join(lines) + "\n"

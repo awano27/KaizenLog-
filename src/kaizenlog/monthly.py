@@ -1,8 +1,9 @@
-"""月次実績レポート（決定論）。日次 stats の effort / outcome_git と台帳を合算する。"""
+"""月次実績レポート。本人の進捗、PC計測、工数配分を独立して扱う。"""
 
 from __future__ import annotations
 
 import json
+import math
 from calendar import monthrange
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .config import Config
     from .human_input import HumanDay
 
 from .effort import BUCKET_PRIVATE
@@ -36,11 +38,22 @@ class MonthlyReport:
     undone_pass: int = 0
     days_without_effort: int = 0
     days_scanned: int = 0
+    pc_days: int = 0
+    pc_minutes: float = 0.0
+    pc_only_days: int = 0
+    pc_only_minutes: float = 0.0
 
 
 def _month_days(year: int, month: int) -> list[date]:
     last = monthrange(year, month)[1]
     return [date(year, month, d) for d in range(1, last + 1)]
+
+
+def _valid_minutes(value: object) -> bool:
+    return (
+        isinstance(value, (float, int)) and not isinstance(value, bool)
+        and 0 <= value < math.inf
+    )
 
 
 def load_month_stats(stats_dir: Path, year: int, month: int) -> list[dict[str, Any]]:
@@ -53,7 +66,7 @@ def load_month_stats(stats_dir: Path, year: int, month: int) -> list[dict[str, A
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict):
+        if isinstance(data, dict) and data.get("day", d.isoformat()) == d.isoformat():
             out.append(data)
     return out
 
@@ -69,14 +82,24 @@ def aggregate_monthly(
     for st in stats_list:
         rep.days_scanned += 1
         day_s = str(st.get("day") or "")
+        # PC時間には私的利用も含み得る。工数や稼働日数には決して足さない。
+        pc = st.get("total_minutes")
+        observed = _valid_minutes(pc)
+        if observed:
+            rep.pc_days += 1
+            rep.pc_minutes += pc
         effort = st.get("effort")
-        if not isinstance(effort, Mapping) or not isinstance(effort.get("minutes"), Mapping):
+        mins_map = effort.get("minutes") if isinstance(effort, Mapping) else None
+        if (not isinstance(mins_map, Mapping) or not mins_map
+                or not all(_valid_minutes(value) for value in mins_map.values())):
             rep.days_without_effort += 1
+            if observed:
+                rep.pc_only_days += 1
+                rep.pc_only_minutes += pc
             continue
-        mins_map = effort["minutes"]
-        day_total = float(effort.get("total_minutes") or 0.0)
-        if day_total <= 0:
-            day_total = sum(float(v) for v in mins_map.values() if isinstance(v, (int, float)))
+        day_total = effort.get("total_minutes")
+        if not _valid_minutes(day_total) or day_total == 0:
+            day_total = sum(mins_map.values())
         # 業務分のみを稼働日にカウント（私的のみの日は稼働日にしない）
         work_day = False
         for name, raw in mins_map.items():
@@ -128,50 +151,99 @@ def aggregate_monthly(
     return rep
 
 
+def preview_monthly(cfg: Config, year: int, month: int) -> str:
+    """Build the same read-only report for Home and CLI."""
+    from .delight_views import load_monthly_human_overlays
+    from .memory import load_entries
+
+    stats = load_month_stats(cfg.stats_path, year, month)
+    report = aggregate_monthly(stats, load_entries(cfg.memory_path), year=year, month=month)
+    return render_monthly_markdown(
+        report,
+        human_overlays=load_monthly_human_overlays(cfg, year, month),
+        source_stats_by_day={row["day"]: row for row in stats if isinstance(row.get("day"), str)},
+    )
+
+
+def _append_progress(
+    lines: list[str],
+    rep: MonthlyReport,
+    humans: Mapping[str, HumanDay],
+    sources: Mapping[str, Mapping[str, object]],
+) -> None:
+    if not humans:
+        return
+    from .human_input import _escape_projection_text, human_overlay_lines
+    from .work_history import work_items
+
+    projects: dict[str, list[str]] = {}
+    corrections: list[str] = []
+    for day_key, human in sorted(humans.items()):
+        if human.day.isoformat() != day_key or (human.day.year, human.day.month) != (rep.year, rep.month):
+            continue
+        for item in work_items(human):
+            rows = projects.setdefault(item.project, [])
+            rows.append(f"- {day_key}")
+            if item.outcome:
+                rows.append(f"  - 成果　{_escape_projection_text(item.outcome)}")
+            if item.next_action:
+                source = f"（{item.source_id}）" if item.source_id else ""
+                rows.append(f"  - 次の一手{source}　{_escape_projection_text(item.next_action)}")
+        extra = human_overlay_lines(human, source_stats=sources.get(day_key), include_work=False)
+        if extra:
+            corrections.extend([f"#### {day_key}", *extra, ""])
+    if projects:
+        lines.extend(["### 案件別の進捗（本人入力）", ""])
+        for project, rows in projects.items():
+            lines.extend([f"#### {_escape_projection_text(project) or '案件未指定'}", "", *rows, ""])
+    if corrections:
+        lines.extend(["### 本人入力・手動訂正（測定値とは別）", "", *corrections])
+
+
 def render_monthly_markdown(
     rep: MonthlyReport,
     *,
     human_overlays: Mapping[str, HumanDay] | None = None,
     source_stats_by_day: Mapping[str, Mapping[str, object]] | None = None,
 ) -> str:
-    def append_humans(lines: list[str]) -> None:
-        if not human_overlays:
-            return
-        from .human_input import human_overlay_lines
-
-        rendered = [
-            (
-                str(day_key),
-                human_overlay_lines(
-                    human,
-                    source_stats=(source_stats_by_day or {}).get(str(day_key)),
-                ),
-            )
-            for day_key, human in sorted(human_overlays.items())
-        ]
-        rendered = [(day_key, values) for day_key, values in rendered if values]
-        if not rendered:
-            return
-        lines.extend(["### 本人入力・手動訂正（測定値とは別）", ""])
-        for day_key, overlay_lines in rendered:
-            lines.append(f"#### {day_key}")
-            lines.extend(overlay_lines)
-        lines.append("")
-
     label = f"{rep.year:04d}-{rep.month:02d}"
     lines = [f"## 📅 {label} の実績", ""]
-    if rep.work_days <= 0:
-        lines.append("工数記録のある稼働日がありません。")
-        lines.append("")
-        if rep.days_without_effort:
+    _append_progress(lines, rep, human_overlays or {}, source_stats_by_day or {})
+    lines.extend(["### PC計測と工数", ""])
+    if rep.pc_days:
+        lines.append(
+            f"PCアクティブ時間 {_fmt_minutes(rep.pc_minutes)}"
+            f"（{rep.pc_days}日分の計測、私的利用を含む場合があります）"
+        )
+        if rep.pc_only_days:
             lines.append(
-                f"※ {rep.days_without_effort}日分は工数記録がないため集計対象外です。"
+                f"- うち未配分 {_fmt_minutes(rep.pc_only_minutes)}"
+                f"（工数記録のない{rep.pc_only_days}日分）"
             )
-            lines.append("")
-        append_humans(lines)
-        return "\n".join(lines)
+    else:
+        lines.append("PCアクティブ時間は未計測です。")
+    if rep.days_without_effort:
+        lines.append(f"※ {rep.days_without_effort}日分は工数記録がないため、工数の集計から除外しています。")
+    lines.append("")
+    if rep.work_days <= 0:
+        lines.extend(["工数記録のある稼働日がありません。案件別工数は未確定です。", ""])
+    else:
+        _append_allocations(lines, rep)
 
-    avg = rep.total_minutes / rep.work_days if rep.work_days else 0.0
+    if rep.proposed or rep.work_days:
+        lines.extend(["### 改善アクション", ""])
+        lines.append(
+            f"- 提案 {rep.proposed}件 / チェック完了 {rep.done}件 / "
+            f"指標達成 {rep.pass_n}件（うちチェックなし {rep.undone_pass}件）"
+        )
+        if rep.fail_n:
+            lines.append(f"- 指標未達 {rep.fail_n}件")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _append_allocations(lines: list[str], rep: MonthlyReport) -> None:
+    avg = rep.total_minutes / rep.work_days
     lines.append(
         f"稼働 {rep.work_days}日 / 合計 {_fmt_minutes(rep.total_minutes)} / "
         f"1日平均 {_fmt_minutes(avg)}（工数記録のある日のみ）"
@@ -195,7 +267,6 @@ def render_monthly_markdown(
             f"| {name} | {_fmt_minutes(mins)} | {pct:.0f}% | {days_n}日 |"
         )
     if priv > 0:
-        pct = priv / (rep.total_minutes + priv) * 100 if (rep.total_minutes + priv) else 0
         days_n = len(rep.project_days.get(BUCKET_PRIVATE, set()))
         lines.append(
             f"| {BUCKET_PRIVATE} | {_fmt_minutes(priv)} | — | {days_n}日 |"
@@ -213,24 +284,6 @@ def render_monthly_markdown(
                 f"（+{c['insertions']}/-{c['deletions']}）"
             )
         lines.append("")
-
-    lines.append("### 改善アクション")
-    lines.append("")
-    lines.append(
-        f"- 提案 {rep.proposed}件 / チェック完了 {rep.done}件 / "
-        f"指標達成 {rep.pass_n}件（うちチェックなし {rep.undone_pass}件）"
-    )
-    if rep.fail_n:
-        lines.append(f"- 指標未達 {rep.fail_n}件")
-    lines.append("")
-
-    if rep.days_without_effort:
-        lines.append(
-            f"※ {rep.days_without_effort}日分は工数記録がないため集計対象外です。"
-        )
-        lines.append("")
-    append_humans(lines)
-    return "\n".join(lines)
 
 
 def write_monthly(

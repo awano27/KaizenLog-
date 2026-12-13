@@ -37,6 +37,9 @@ from .vault import ACTIVITY_MARKER, extract_section
 from .classifier import Classifier
 from .report import summarize
 from .file_lock import file_lock, lock_path_for
+from .work_history import WorkHistory, load_work_history
+from .work_service import save_work
+from .improvement_review import render_improvement_review
 
 
 StatsStatus: TypeAlias = Literal["observed", "missing", "stale", "unavailable", "unknown"]
@@ -98,6 +101,8 @@ class HomeSnapshot:
     next_actions: tuple[NextActionView, ...]
     measurements: LiveMeasurementSnapshot
     recovery: RecoverySnapshot
+    work: WorkHistory | None = None
+    improvement_review: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +178,8 @@ def _selected_kzn_id(human: _human_input.HumanDay) -> str | None:
     for record in human.history:
         if record.active and record.operation.kind == "next_action":
             latest = record
+        elif record.active and record.operation.kind == "work_entry" and not record.operation.payload["project"]:
+            latest = None
     if latest is None:
         return None
     payload = latest.operation.payload
@@ -352,6 +359,8 @@ def _next_actions(cfg: Config, human: _human_input.HumanDay) -> tuple[NextAction
         for record in human.history:
             if record.active and record.operation.kind == "next_action":
                 latest = record
+            elif record.active and record.operation.kind == "work_entry" and not record.operation.payload["project"]:
+                latest = None
     if latest is not None:
         operation = latest.operation
         payload = operation.payload
@@ -481,6 +490,10 @@ def load_home_snapshot(cfg: Config, day: date) -> HomeSnapshot:
     # Reading the JSONL API is intentional.  In particular, do not call
     # load_operational_runs: it initializes OpsLedger SQLite in some configs.
     runs = load_runs(Path(cfg.logs_path))
+    try:
+        review = render_improvement_review(cfg, day)
+    except (OSError, ValueError, TypeError, OverflowError):
+        review = "改善記録を確認できませんでした。実験とアクションの保存先を確認してください。"
     return HomeSnapshot(
         day=day,
         config_status="ready",
@@ -490,6 +503,8 @@ def load_home_snapshot(cfg: Config, day: date) -> HomeSnapshot:
         next_actions=_next_actions(cfg, human),
         measurements=LiveMeasurementSnapshot({}, "unknown", None, "activitywatch", "未更新です"),
         recovery=_runlog_recovery(runs, day, _projection_recovery(human)),
+        work=load_work_history(cfg, day, current=human),
+        improvement_review=review,
     )
 
 
@@ -657,6 +672,6 @@ __all__ = [
     "HumanOperation", "HumanDay", "KznNoteSyncResult", "apply_human_operation",
     "complete_kzn_action",
     "load_correction_targets", "load_home_snapshot", "memory_entry_digest",
-    "project_human_day", "refresh_aw_snapshot",
+    "project_human_day", "refresh_aw_snapshot", "save_work",
     "recovery_snapshot_from_result",
 ]

@@ -480,7 +480,7 @@ def _outcome_lines(
                 f"- 目標カテゴリ実測: {goal_cat.strip()} {_fmt_minutes(float(raw_m))}"
             )
 
-    if include_total:
+    if include_total and stats.get("total_minutes") is not None:
         private = sum(
             float(m)
             for cat, m in (stats.get("by_category") or {}).items()
@@ -626,6 +626,22 @@ def generate_nippou_deterministic(
     open_kzn_actions: (KZN-ID, 平文化済み行動文) の未チェック上位。
     activity_md: タイムラインに載った画面テキスト補完を読むため（任意）。
     """
+    confirmed_outcomes: list[str] = []
+    confirmed_plans: list[str] = []
+    if human_day is not None:
+        from .human_input import _escape_projection_text
+        from .work_history import work_items
+
+        for item in work_items(human_day):
+            prefix = f"【{_escape_projection_text(item.project)}】" if item.project else ""
+            if item.outcome:
+                confirmed_outcomes.append(f"- {prefix}{_escape_projection_text(item.outcome)}（本人入力）")
+            if item.next_action:
+                source = f"KZN {item.source_id}" if item.source_id else "自由記述"
+                confirmed_plans.append(
+                    f"- {prefix}{_escape_projection_text(item.next_action)}（本人入力・出自: {source}）"
+                )
+
     lines = [NIPPOU_MARKER_HEADING, ""]
 
     # ---- 【本日の業務】----
@@ -655,24 +671,20 @@ def generate_nippou_deterministic(
 
     # ---- 【成果・進捗】----
     lines.append("【成果・進捗】")
-    # include_total=True のため常に合計行を含む（コミット・テスト無しなら合計行のみ）
-    outcomes = _outcome_lines(stats, include_total=True, intent=intent)
-    lines.extend(outcomes)
+    outcomes = confirmed_outcomes + _outcome_lines(stats, include_total=True, intent=intent)
+    lines.extend(outcomes or ["- 成果の記録なし"])
     lines.append("")
 
     # ---- 【明日の予定】----
-    # アクション節と役割分担: 日報は平文1行（KZN-ID なし）。詳細は 📌 側。
+    # 本人が選んだ予定を優先し、未選択の改善候補を予定に混ぜない。
     lines.append("【明日の予定】")
-    tomorrow: list[str] = []
-    unchecked = _unchecked_tasks(intent)
-    for t in unchecked[:2]:
-        tomorrow.append(f"- {t}")
-    if not tomorrow and open_kzn_actions:
+    tomorrow = confirmed_plans or [f"- {t}" for t in _unchecked_tasks(intent)[:2]]
+    if not tomorrow and not confirmed_outcomes and open_kzn_actions:
         body = _truncate_action_for_tomorrow(str(open_kzn_actions[0][1]))
         if body:
             tomorrow.append(f"- {body}")
     if not tomorrow:
-        tomorrow.append("- 引き続き上記対応")
+        tomorrow.append("- 次の予定は未記入" if confirmed_outcomes else "- 引き続き上記対応")
     lines.extend(tomorrow)
     lines.append("")
 
@@ -686,7 +698,7 @@ def generate_nippou_deterministic(
     if human_day is not None:
         from .human_input import human_overlay_lines
 
-        human_lines = human_overlay_lines(human_day, source_stats=stats)
+        human_lines = human_overlay_lines(human_day, source_stats=stats, include_work=False)
         if human_lines:
             lines.append("【本人入力・手動訂正】")
             lines.extend(human_lines)

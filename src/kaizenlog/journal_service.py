@@ -372,7 +372,10 @@ def _collect_source_snapshot(cfg: Config, target: date) -> _Collected:
     next_path, next_raw, _ = _note_bytes(cfg, target + timedelta(days=1))
     prev_actions = extract_section(target_raw.decode("utf-8") if target_raw else "", "kaizenlog:actions")
     existing_resume = extract_section(next_raw.decode("utf-8") if next_raw else "", RESUME_MARKER)
-    resume = build_resume_section(prev_stats, prev_actions_content=prev_actions, existing_resume=existing_resume, tz=tz) or ""
+    resume = build_resume_section(
+        prev_stats, prev_actions_content=prev_actions, existing_resume=existing_resume,
+        tz=tz, human_day=dict(human_days).get(target.isoformat()),
+    ) or ""
     next_day = target + timedelta(days=1)
     source_digest = _digest((events, input_quality, ai_sessions, today_stats, history, memory, runs, experiments, note_revisions, human_input_digests, source_files, markdown, resume, cfg.timezone))
     state = SourceState("observed", None, source_digest, datetime.now(timezone.utc))
@@ -913,6 +916,8 @@ def _prepared_open_actions(entries: Sequence[Any], target: date, note_content: s
 
 
 def preview_report_no_llm(cfg: Config, day: date | None = None) -> ReportPreview:
+    from .work_history import work_items
+
     target = _target_day(cfg, day, None)
     path, raw, error = _note_bytes(cfg, target)
     if error:
@@ -926,7 +931,11 @@ def preview_report_no_llm(cfg: Config, day: date | None = None) -> ReportPreview
         snapshot = _empty_snapshot(cfg, target, state)
         return ReportPreview("unavailable", target, snapshot, (), (), 0, state.reason)
     stats = tuple(item for item in history if item.get("day") == target.isoformat())
-    if not stats:
+    human_day = load_human_day(cfg, target)
+    if human_day.status == "invalid":
+        state = SourceState("unavailable", human_day.reason, "", datetime.now(timezone.utc))
+        return ReportPreview("unavailable", target, _empty_snapshot(cfg, target, state), (), (), 0, state.reason)
+    if not stats and not work_items(human_day):
         state = SourceState("no_records", "daily stats are missing", _digest((target.isoformat(), "stats-missing")), datetime.now(timezone.utc))
         snapshot = _empty_snapshot(cfg, target, state)
         return ReportPreview("no_records", target, snapshot, (), (), 0, state.reason)
@@ -937,9 +946,9 @@ def preview_report_no_llm(cfg: Config, day: date | None = None) -> ReportPreview
         intent = _extract_prepared_intent(content)
         memory = tuple(load_entries(cfg.memory_path))
         open_actions = _prepared_open_actions(memory, target, content)
-        human_day = load_human_day(cfg, target)
+        daily_stats = stats[0] if stats else {}
         section = generate_nippou_deterministic(
-            stats[0], tz, intent, private_title_patterns=tuple(getattr(cfg.privacy, "private_title_patterns", ())),
+            daily_stats, tz, intent, private_title_patterns=tuple(getattr(cfg.privacy, "private_title_patterns", ())),
             min_block_minutes=cfg.min_block_minutes, open_kzn_actions=open_actions, activity_md=activity,
             human_day=human_day,
         )
@@ -980,13 +989,13 @@ def preview_report_no_llm(cfg: Config, day: date | None = None) -> ReportPreview
         activity=activity or "",
         input=None,
         ai_sessions=(),
-        current_stats=stats[0],
+        current_stats=daily_stats,
         stats_history=history,
         memory_entries=memory,
         runlog_entries=(),
         experiments=(),
         note_revisions=(),
-        source_digest=_digest((stats[0], history, activity, intent, open_actions, raw, human_raw, source_files, _digest(cfg))),
+        source_digest=_digest((daily_stats, history, activity, intent, open_actions, raw, human_raw, source_files, _digest(cfg))),
         rendered_markdown=section,
         human_input_digests=((target.isoformat(), human_path, _bytes_digest(human_raw)),),
         source_files=source_files,

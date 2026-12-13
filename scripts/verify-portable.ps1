@@ -20,6 +20,9 @@ function Write-Utf8NoBom([string]$Path, [string]$Text) {
 }
 
 function Get-RelativePath([string]$Base, [string]$Target) {
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
+        return [System.IO.Path]::GetRelativePath($Base, $Target)
+    }
     $baseUri = New-Object System.Uri(($Base.TrimEnd("\") + "\"))
     $targetUri = New-Object System.Uri($Target)
     return [System.Uri]::UnescapeDataString($baseUri.MakeRelativeUri($targetUri).ToString()).Replace("/", "\")
@@ -37,9 +40,10 @@ function Normalize-SafeRelativeName([string]$Name) {
 function Get-SafeContainedPath([string]$Base, [string]$Relative) {
     $normalized = Normalize-SafeRelativeName $Relative
     if ($null -eq $normalized) { throw "Unsafe relative path: $Relative" }
-    $baseFull = [System.IO.Path]::GetFullPath($Base).TrimEnd("\") + "\"
-    $candidate = [System.IO.Path]::GetFullPath((Join-Path $baseFull ($normalized -replace "/", "\")))
-    if (-not $candidate.StartsWith($baseFull, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Relative path escaped base directory: $Relative" }
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $baseFull = [System.IO.Path]::GetFullPath($Base).TrimEnd($sep) + $sep
+    $candidate = [System.IO.Path]::GetFullPath((Join-Path $baseFull $normalized))
+    if (-not $candidate.StartsWith($baseFull, [System.StringComparison]::Ordinal)) { throw "Relative path escaped base directory: $Relative" }
     return $candidate
 }
 
@@ -120,7 +124,7 @@ function Read-Evidence([string]$Path, [System.Collections.Generic.List[string]]$
     catch { Add-Reason $Reasons "$Kind evidence is invalid JSON"; return $null }
 }
 
-$inputPath = [System.IO.Path]::GetFullPath($InputDir).TrimEnd("\")
+$inputPath = [System.IO.Path]::GetFullPath($InputDir).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
 $verificationPath = Join-Path $inputPath "verification.json"
 $reasons = [System.Collections.Generic.List[string]]::new()
 $checks = [ordered]@{}

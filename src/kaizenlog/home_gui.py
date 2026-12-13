@@ -31,6 +31,8 @@ from .home_service import (
     LiveMeasurementSnapshot,
 )
 from .human_input import HumanOperation
+from .work_service import WorkResult, finish_operation, resume_operation
+from .work_history import WorkItem
 from .journal_service import (
     JournalExecutionResult,
     JournalPreview,
@@ -110,6 +112,8 @@ class HomeServicePort(Protocol):
     ) -> object: ...
 
     def project_human_day(self, cfg: Config, day: date, *, expected_revision: int) -> object: ...
+
+    def save_work(self, cfg: Config, op: HumanOperation, *, expected_revision: int) -> WorkResult: ...
 
     def complete_kzn_action(
         self,
@@ -286,6 +290,8 @@ class HomeController:
         if result.error is not None or result.payload is None:
             return False
         status = getattr(result.payload, "status", None)
+        if result.operation == "work":
+            return status in {"saved", "idempotent", "partial_failure"}
         if result.operation.startswith("human:"):
             return status in {"saved", "idempotent"}
         if result.operation == "human_projection":
@@ -414,6 +420,24 @@ class HomeController:
             f"human:{operation.kind}",
             lambda: self.service.apply_human_operation(self.cfg, day, operation, expected_revision=expected_revision),
         )
+
+    def submit_work(self, operation: HumanOperation, expected_revision: int, summary: str) -> None:
+        if not self._require_ready():
+            return
+        if self._day != operation.target_day or not self._snapshot or self._snapshot.day != self._day:
+            self.view.show_error("対象日を表示し直してください。")
+            return
+        if not self.view.ask_confirmation("作業記録を保存", summary):
+            return
+        assert self.cfg is not None and self.service is not None
+        self._submit("work", lambda: self.service.save_work(self.cfg, operation, expected_revision=expected_revision))
+
+    def show_monthly(self, day: date) -> None:
+        from .monthly import preview_monthly
+
+        if self._require_ready() and day == self._day:
+            assert self.cfg is not None
+            self._submit("monthly", lambda: preview_monthly(self.cfg, day.year, day.month))
 
     def complete_kzn(
         self,
@@ -734,6 +758,7 @@ class HomeView:
         # preserves retries while preventing A -> B -> A from resurrecting the
         # old operation ID after B became the current intent.
         self._operation_ids: dict[tuple[str, str], tuple[str, str]] = {}
+        self._resume_items: dict[str, WorkItem] = {}
         if root is not None:
             self._build(root)
 
@@ -765,7 +790,7 @@ class HomeView:
 
         self.path_label = ttk.Label(frame, text="保存先: 未解決")
         self.path_label.grid(row=2, column=0, columnspan=2, sticky="w")
-        self.status_label = ttk.Label(frame, text="状態: 未確認")
+        self.status_label = ttk.Label(frame, text="状態: 未確認", wraplength=690)
         self.status_label.grid(row=3, column=0, columnspan=4, sticky="w")
 
         notebook = ttk.Notebook(frame)
@@ -775,6 +800,7 @@ class HomeView:
         setup = ttk.Frame(notebook, padding=6)
         self._setup_notebook = notebook
         self._setup_page = setup
+        self._build_work_pages(notebook)
         notebook.add(overview, text="日次入力")
         notebook.add(outputs, text="生成・草案")
         notebook.add(setup, text="初期設定")
@@ -889,6 +915,163 @@ class HomeView:
                 self._setup_save_button,
             )
         )
+
+    def _build_work_pages(self, notebook: ttk.Notebook) -> None:
+        self.work_page = ttk.Frame(notebook, padding=14)
+        history = ttk.Frame(notebook, padding=14)
+        review = ttk.Frame(notebook, padding=14)
+        for page, name in ((self.work_page, "今日"), (history, "案件履歴"), (review, "改善")):
+            notebook.add(page, text=name)
+            page.columnconfigure(1, weight=1)
+        self.work_page.rowconfigure(1, weight=1)
+        history.rowconfigure(1, weight=1)
+        review.rowconfigure(0, weight=1)
+        page = self.work_page
+        ttk.Label(page, text="前回の続き").grid(row=0, column=0, sticky="w", padx=6)
+        self.resume_combo = ttk.Combobox(page, state="readonly", width=48)
+        self.resume_combo.grid(row=0, column=1, sticky="ew", padx=6)
+        self.resume_button = ttk.Button(page, text="ここから再開", command=self._resume_work)
+        self.resume_button.grid(row=0, column=2, sticky="e")
+        self.work_text = self._reader(page, 1)
+        for row, title in enumerate(("案件名（任意）", "今日の成果", "次の一手"), 2):
+            ttk.Label(page, text=title).grid(row=row, column=0, sticky="w", padx=6)
+        self.work_project = ttk.Combobox(page, width=40)
+        self.work_outcome = ttk.Entry(page)
+        self.work_next = ttk.Entry(page)
+        for row, widget in enumerate((self.work_project, self.work_outcome, self.work_next), 2):
+            widget.grid(row=row, column=1, columnspan=2, sticky="ew", padx=6, pady=4)
+        ttk.Label(page, text="成果か次の一手を入力。PC計測なしでも保存できます。").grid(
+            row=5, column=0, columnspan=2, sticky="w", padx=6, pady=10)
+        self.finish_button = ttk.Button(page, text="日誌・日報を保存", command=self._finish_work)
+        self.finish_button.grid(row=5, column=2, sticky="e", pady=10)
+        ttk.Label(history, text="案件で絞り込む").grid(row=0, column=0, sticky="w")
+        self.history_filter = ttk.Combobox(history, width=40)
+        self.history_filter.grid(row=0, column=1, sticky="ew", padx=8)
+        show = ttk.Button(history, text="履歴を表示", command=self._render_history)
+        show.grid(row=0, column=2)
+        self.history_text = self._reader(history, 1)
+        self.month_button = ttk.Button(history, text="対象月の月報を見る（全案件）", command=self._on_monthly)
+        self.month_button.grid(row=2, column=0, columnspan=3, sticky="e")
+        self.review_text = self._reader(review, 0)
+        ttk.Label(review, text="続けたい工夫").grid(row=1, column=0)
+        self.rule_entry = ttk.Entry(review)
+        self.rule_entry.grid(row=1, column=1, sticky="ew", padx=8)
+        keep = ttk.Button(review, text="自分のルールに追加", command=self._keep_rule)
+        keep.grid(row=1, column=2)
+        ttk.Label(review, text="改善候補の選択と完了は「日次入力」で記録できます。").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=8)
+        self._buttons.extend((self.finish_button, self.resume_button, self.month_button, show, keep))
+
+    def _on_monthly(self) -> None:
+        snapshot = self._work_target()
+        if snapshot and self.controller:
+            self.controller.show_monthly(snapshot.day)
+
+    @staticmethod
+    def _reader(page, row: int):
+        widget = tk.Text(page, height=9, width=72, wrap="word", relief="flat",
+                         background="#edf5ef", foreground="#163d36", padx=12, pady=10, spacing3=3)
+        widget.grid(row=row, column=0, columnspan=3, sticky="nsew", pady=10)
+        if hasattr(ttk, "Scrollbar"):
+            scroll = ttk.Scrollbar(page, command=widget.yview)
+            scroll.grid(row=row, column=3, sticky="ns", pady=10)
+            widget.configure(yscrollcommand=scroll.set)
+        return widget
+
+    @staticmethod
+    def _display(widget, text: str) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+
+    def _render_history(self) -> None:
+        if self._snapshot and self._snapshot.work:
+            self._display(self.history_text, self._snapshot.work.render(self._entry_value(self.history_filter) or None))
+
+    def _render_work(self, snapshot: HomeSnapshot) -> None:
+        history = getattr(snapshot, "work", None)
+        if not history or not hasattr(self, "work_page"):
+            return
+        projects = tuple(dict.fromkeys(item.project for item in history.items if item.project))
+        self.work_project.configure(values=projects)
+        self.history_filter.configure(values=projects)
+        self._resume_items = {
+            f"{i}. {item.project or '案件未指定'}　{item.next_action}": item
+            for i, item in enumerate(history.pending(), 1)
+        }
+        self.resume_combo.configure(values=tuple(self._resume_items))
+        self.resume_combo.set(next(iter(self._resume_items), "再開待ちの予定はありません"))
+        lines = list(history.warnings)
+        for item in self._resume_items.values():
+            lines.extend((f"{item.day}　{item.project or '案件未指定'}",
+                          f"前回　{item.outcome or '成果の記入なし'}", f"次回　{item.next_action}", ""))
+        today = [i for i in history.items if i.day == snapshot.day]
+        if today or any(o.target_day == snapshot.day for o in history.resumes):
+            lines.append("今日の記録")
+            for op in history.resumes:
+                if op.target_day == snapshot.day:
+                    lines.append(f"再開　{op.payload['project'] or '案件未指定'}（{op.payload['source_day']} の続き）")
+                    item = next((i for i in history.items if i.operation_id == op.payload["source_id"]
+                                 and i.day.isoformat() == op.payload["source_day"]), None)
+                    if item:
+                        lines.append(f"　{item.next_action}")
+            for item in today:
+                lines.append(f"{item.project or '案件未指定'}　成果　{item.outcome or '未記入'} ／ 次回　{item.next_action or '未記入'}")
+        if not lines:
+            lines.append("仕事を終えるときに、どこまで進んだかを残しましょう。\n次の一手は、次回この画面に表示します。")
+        if history.rules:
+            lines.extend(("", f"自分のルール　{history.rules[0].payload['text']}"))
+        if snapshot.saved.content:
+            from .vault import extract_section, NIPPOU_MARKER
+
+            try:
+                draft = extract_section(snapshot.saved.content, NIPPOU_MARKER)
+            except ValueError:
+                draft = "日報の管理欄を確認してください。"
+            if draft:
+                lines.extend(("", draft.strip()))
+        self._display(self.work_text, "\n".join(lines))
+        self._display(self.review_text, snapshot.improvement_review + "\n\n自分のルール\n"
+                      + (history.render_rules() or "続けたい工夫を下の欄に入力してください。"))
+        self._render_history()
+
+    def _work_target(self) -> HomeSnapshot | None:
+        if not self._snapshot or self._entry_day() != self._snapshot.day:
+            self.show_error("対象日を入力して「表示」を押してください。")
+            return None
+        return self._snapshot
+
+    def _finish_work(self) -> None:
+        snapshot = self._work_target()
+        if not snapshot or not self.controller:
+            return
+        project, outcome, plan = (self._entry_value(widget) for widget in
+                                   (self.work_project, self.work_outcome, self.work_next))
+        if not outcome and not plan:
+            self.show_error("成果か次の一手を入力してください。")
+            return
+        op = finish_operation(snapshot.day, project, outcome, plan)
+        summary = (f"{snapshot.day}　{project or '案件未指定'}\n成果　{outcome or '未記入'}\n次回　{plan or '未記入'}\n\n"
+                   f"同じ日・案件の2項目を置き換え、本人入力と日報の管理欄を更新します。\n{snapshot.saved.path}")
+        self.controller.submit_work(op, snapshot.human.revision, summary)
+
+    def _resume_work(self) -> None:
+        snapshot = self._work_target()
+        item = self._resume_items.get(self._entry_value(self.resume_combo))
+        if snapshot and item and self.controller:
+            self.controller.submit_work(resume_operation(snapshot.day, item), snapshot.human.revision,
+                f"{item.project or '案件未指定'}　{item.next_action}\n\n{snapshot.day} の日誌に再開を記録します。完了にはなりません。")
+
+    def _keep_rule(self) -> None:
+        snapshot = self._work_target()
+        text = self._entry_value(self.rule_entry)
+        if not text:
+            self.show_error("続けたい工夫を入力してください。")
+        elif snapshot and self.controller:
+            op = HumanOperation(f"rule-{uuid4().hex}", snapshot.day, "personal_rule", {"text": text}, None, None)
+            self.controller.submit_work(op, snapshot.human.revision,
+                f"{text}\n\n{snapshot.day} の日誌と自分のルールに保存します。外部の設定は変わりません。")
 
     def bind_controller(self, controller: HomeController) -> None:
         self.controller = controller
@@ -1264,7 +1447,12 @@ class HomeView:
         return self._text if value is None else str(value)
 
     def show_snapshot(self, snapshot: HomeSnapshot) -> None:
+        if self._snapshot and self._snapshot.day != snapshot.day and hasattr(self, "work_page"):
+            for widget in (self.work_project, self.work_outcome, self.work_next, self.rule_entry, self.history_filter):
+                widget.delete(0, "end")
+            self._result_feedback = ""
         self._snapshot = snapshot
+        self._render_work(snapshot)
         cancelled_ids: set[str] = set()
         history_ids: set[str] = set()
         latest_active_by_kind: dict[str, str] = {}
@@ -1350,6 +1538,21 @@ class HomeView:
             self.status_label.configure(text=f"状態: {operation} を実行中")
 
     def show_result(self, result: ControllerResult) -> None:
+        if result.operation == "monthly" and isinstance(result.payload, str):
+            self._display(self.history_text, result.payload)
+            self.status_label.configure(text="対象月の全案件を表示中。「履歴を表示」で案件履歴に戻ります。")
+            return
+        if result.operation == "work" and isinstance(result.payload, WorkResult):
+            self._work_feedback = result.payload.reason
+            if hasattr(self, "status_label"):
+                self.status_label.configure(text=self._work_feedback)
+        elif result.operation in {"post_save_refresh", "correction_targets"} and hasattr(self, "status_label"):
+            if getattr(self, "_work_feedback", "") and not result.error:
+                self.status_label.configure(text=self._work_feedback)
+                if result.operation == "correction_targets":
+                    self._work_feedback = ""
+            elif result.operation == "correction_targets" and not result.error and getattr(self._snapshot, "work", None):
+                self.status_label.configure(text="記録を読み込みました。PC計測は任意です。")
         if result.operation == "journal_preview" and isinstance(result.payload, JournalPreview):
             self._journal_preview = result.payload
         elif result.operation == "report_preview" and isinstance(result.payload, ReportPreview):
@@ -1482,6 +1685,8 @@ class HomeView:
 
     def show_error(self, message: str) -> None:
         self._error = message
+        if hasattr(self, "status_label"):
+            self.status_label.configure(text=f"エラー　{message}", wraplength=700)
         self._set_text(self._text + f"\n\nエラー: {message}")
 
     def ask_confirmation(self, title: str, message: str) -> bool:
@@ -1501,7 +1706,9 @@ class HomeView:
                 if button in self._setup_controls and not self._setup_available:
                     button.configure(state="disabled")
                     continue
-                if button is getattr(self, "_complete_button", None):
+                if button is getattr(self, "resume_button", None):
+                    button.configure(state="normal" if enabled and self._resume_items else "disabled")
+                elif button is getattr(self, "_complete_button", None):
                     button.configure(state="normal" if enabled and self._completion_visible else "disabled")
                 else:
                     button.configure(state=state)
@@ -1515,6 +1722,8 @@ class HomeView:
         # replaces the sample with an otherwise empty setup message.
         guidance = "設定がありません。初期設定タブで設定を入力して保存すると、保存済みデータを読み込みます。"
         self._set_text((self._text + "\n\n" if self._text else "") + guidance)
+        if hasattr(self, "work_page"):
+            self._display(self.work_text, guidance + "\n\n" + self._text.split(guidance)[0])
 
     def show_sample_preview(self, sample: SampleJournal) -> None:
         self._set_text(f"架空のサンプル日誌（{sample.fixture_id}）\n\n{sample.markdown}")
