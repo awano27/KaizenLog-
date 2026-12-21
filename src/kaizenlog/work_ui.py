@@ -1,0 +1,140 @@
+"""Small shared Tk controls for the work home and its editors."""
+
+from __future__ import annotations
+
+import sys
+import tkinter as tk
+from collections.abc import Callable
+from tkinter import ttk
+
+INK = "#162f30"
+SOFT = "#546b6d"
+BRAND = "#006856"
+DARK = "#113c38"
+MINT = "#dcf2e9"
+PAPER = "#ffffff"
+BASE = "#f1f5f4"
+LINE = "#d5e3df"
+ALERT = "#9a3b12"
+WARM = "#fff0df"
+FONT = "Yu Gothic UI" if sys.platform == "win32" else "TkDefaultFont"
+
+
+def frame(master, bg=PAPER, **options) -> tk.Frame:
+    return tk.Frame(master, bg=bg, **options)
+
+
+def label(master, text="", *, size=10, bold=False, fg=INK, **kw) -> tk.Label:
+    return tk.Label(
+        master,
+        text=text,
+        font=(FONT, size, "bold" if bold else "normal"),
+        fg=fg,
+        bg=master.cget("bg"),
+        anchor=kw.pop("anchor", "w"),
+        justify="left",
+        bd=0,
+        **kw,
+    )
+
+
+def button(master, text, command: Callable, *, kind="plain", **kw) -> tk.Button:
+    bg, fg, hover = {
+        "primary": (BRAND, PAPER, "#08554a"),
+        "quiet": (master.cget("bg"), BRAND, MINT),
+        "header": (DARK, PAPER, "#28534e"),
+        "plain": (BASE, INK, "#dfebe7"),
+        "outline": (PAPER, BRAND, MINT),
+        "warn": (WARM, ALERT, "#ffe5ce"),
+    }[kind]
+    return tk.Button(
+        master,
+        text=text,
+        command=command,
+        bg=bg,
+        fg=fg,
+        activebackground=hover,
+        activeforeground=fg,
+        padx=kw.pop("padx", 12),
+        pady=kw.pop("pady", 5),
+        font=(FONT, 10, "bold" if kind == "primary" else "normal"),
+        borderwidth=0,
+        cursor="hand2",
+        highlightthickness=1,
+        highlightbackground=bg,
+        highlightcolor="#569aaf",
+        relief="flat",
+        takefocus=True,
+        **kw,
+    )
+
+
+def entry(master, value="", **kw) -> ttk.Entry:
+    field = ttk.Entry(master, font=(FONT, 11), width=kw.pop("width", 16), **kw)
+    if value:
+        field.insert(0, value)
+    return field
+
+
+def clear(widget) -> None:
+    for child in widget.winfo_children():
+        child.destroy()
+
+
+class Scroller(tk.Frame):
+    """Use natural height for text and expose a scrollbar only when needed."""
+
+    def __init__(self, master, bg=PAPER):
+        super().__init__(master, bg=bg)
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, width=1, height=1)
+        self.bar = ttk.Scrollbar(self, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self._range)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.body = frame(self.canvas, bg)
+        self._item = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._item, width=e.width))
+
+    def _range(self, start, end):
+        if float(start) <= 0 and float(end) >= 1:
+            self.bar.grid_remove()
+        else:
+            self.bar.grid(row=0, column=1, sticky="ns")
+        self.bar.set(start, end)
+
+    def reset(self):
+        clear(self.body)
+        self.canvas.yview_moveto(0)
+
+
+def scroll_under_pointer(event):
+    widget = event.widget
+    while isinstance(widget, tk.Misc):
+        if isinstance(widget, Scroller):
+            if widget.bar.winfo_ismapped():
+                widget.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            break
+        widget = widget.master
+
+
+def dialog(root: tk.Tk, title: str, width: int = 570) -> tk.Toplevel:
+    win = tk.Toplevel(root, bg=PAPER)
+    win.title(title)
+    win.transient(root)
+    win.minsize(min(width, root.winfo_screenwidth() - 50), 1)
+    win.bind("<Escape>", lambda e: win.destroy())
+    win.grab_set()
+    win.columnconfigure(0, weight=1)
+
+    def center():
+        if win.winfo_exists():
+            win.update_idletasks()
+            w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+            x = max(0, root.winfo_rootx() + (root.winfo_width() - max(w, width)) // 2)
+            y = max(0, root.winfo_rooty() + (root.winfo_height() - h) // 2)
+            win.geometry(f"+{x}+{y}")
+
+    win.after_idle(center)
+    return win

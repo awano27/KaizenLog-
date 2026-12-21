@@ -1,16 +1,80 @@
 # KaizenLog
 
-**仕事の続きは、前回の「次の一手」から。**
+**AIが「直しました」と言ったあと、何を確認すればいい？**
 
-KaizenLog は、今日の成果と次の一手を案件ごとに記録する Windows 向けの個人用ツールです。本人のメモだけで Markdown の日誌と日報の下書きを作れます。PC の自動計測や AI の設定は任意です。
+会議の前に、作業中のファイルを一つ置くか、メモを一行残します。戻ると、どこまで自分で確かめたか、何が残っているかが分かります。確認結果は日報や次の依頼にも使えます。
 
-[**Windows 版をダウンロード（x64 ZIP）**](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc2/kaizenlog-portable-windows-x64.zip)（約36 MB）
+KaizenLog は Windows 向けの個人用ツールです。本人のメモだけで日誌や日報の下書きを作り、手元のフォルダーに保存できます。**AIの契約、APIキー、ActivityWatch、Obsidian は不要です。** 見積書の検算や会議資料の確認にも使えます。
 
-[初期設定](#windows-で始める) · [v1.5.0-rc2 の変更点](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc2) · [SHA-256](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc2/SHA256SUMS.txt)
+**[Windows 10 / 11 版をダウンロード（x64・ZIP）](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc3/kaizenlog-portable-windows-x64.zip)**　[リリース候補 v1.5.0-rc3](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc3) · [SHA-256](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc3/SHA256SUMS.txt)
 
-Windows 10 / 11 向けのリリース候補版（RC）です。
+ZIP 全体を展開し、`gui\kaizenlog-home.exe` を開いて「サンプルで体験する」を選びます。設定済みの方も [サンプル専用の起動方法](#新しいホームを試す) で実際の記録と分けて試せます。
 
-## 金曜に記録し、月曜に再開する
+## 30秒で分かる使い方
+
+架空の受注管理システムで、AIから「CSVの文字化けを修正した」と連絡が来ました。氏名が読めることは確認できましたが、会員番号を確かめる前に会議が始まります。
+
+![RC3のホーム。受注管理の orders.csv で、氏名は確認済み、会員番号の先頭ゼロは未確認。AIの報告と本人の判定が分かれている](./assets/readme/workspace.png)
+
+1. **「再開する」** を押します。氏名は確認済み、会員番号は未確認のままです。
+2. 会員番号の **「結果を記録」→「この例を入力」→「結果を保存」** を押します。元の `00127` が Excel で `127` に見えたという架空の例を「要調査」にします。Excel の起動は不要です。
+3. 画面下で次の4つを切り替えます。文面はそれぞれ編集してコピーできます。
+
+| 下書き | この例で分かること |
+| --- | --- |
+| 日報 | 氏名の文字化けは解消。会員番号の先頭ゼロが消えるため、原因を調査する。 |
+| AIへの追加依頼 | `00127` が `127` と表示される。CSV内の値と Excel の読み込み方法を切り分けてほしい。 |
+| 次の自分へ | まずCSVをテキストで開き、元データと照合する。 |
+| 案件別の履歴 | 受注管理の各作業で、いつ再開し、何を確認・訂正したか。 |
+
+## 新しいホームを試す
+
+**Windows 版をお使いの場合**は、ZIP 全体を展開し、展開先の PowerShell で次を実行します。Python と Tcl/Tk を同梱しています。実行ファイルと付属フォルダーは一緒に置いてください。
+
+```powershell
+.\gui\kaizenlog-home.exe --sample
+```
+
+**ソースから試す場合**は、Python 3.11 以上と Tk が必要です。プロジェクトのルートで実行します。開発中の `main` には、リリース候補に含まれない変更が入ることがあります。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\kaizenlog.exe home --sample
+```
+
+`--sample` は実際の設定を読まず、一時フォルダーに架空のCSVと作業記録を作ります。体験を終えると通常は削除されます。実際の資料は入れないでください。
+
+**旧版から更新する場合**は、先に KaizenLog を閉じ、設定ファイルと保存先を隠しフォルダー `.kaizenlog` ごとバックアップします。ZIP は旧版と別のフォルダーに展開してください。新ホームの確認結果は旧版では表示できません。
+
+**自分の仕事を始めるとき**は `--sample` を外します。初回は「自分の仕事で始める」で保存先を確認し、「この場所で始める」を押します。設定済みならその設定を使います。既存の日誌や案件履歴は「日誌・詳細」から開けます。
+
+- **中断する**　上の欄に「見積書の合計を確かめる」と入力して Enter。文書やフォルダーを一つドロップするだけでも保存できます。案件名や次の一手は後で「編集」から足せます。
+- **戻る**　左の一覧から作業を選びます。同じ日に同じ案件で作業を複数残せます。ファイルを開くのは「ファイルを開く」を押したときだけです。
+- **確かめる**　「項目を追加」で確認したいことを登録し、本人が「確認済み」「要調査」を選びます。観測メモだけなら未確認のままです。「訂正・取消」で戻せます。完了は別の操作です。
+
+## 保存場所と共有範囲
+
+新規設定では `%USERPROFILE%\Documents\KaizenLog` を提案します。「保存先」で実際の場所と記録する内容を確認できます。
+
+- **作業と履歴** は保存先の `.kaizenlog/work.sqlite3` に記録します。入力した文、参照先のパス、ファイルの版を照合する情報を含みます。ファイル本体のコピーは保存しません。記録は暗号化されないため、共有・同期されない場所を選んでください。
+- **日報と依頼** は端末内の定型文で作り、自動送信しません。通常は件数を使います。本人が共有用に指定した結果や依頼だけを本文に使い、観測メモ、絶対パス、作業名は自動で転記しません。上の会員番号はサンプル専用です。自由文の個人情報は完全には検出できないので、コピー前に内容を確認してください。
+- **自分への引き継ぎと履歴** には手元のメモが入ります。編集は下書き画面を閉じるまで保持します。「日誌に反映…」で確認すると、日報だけを Markdown 日誌の「作業の確認結果」欄に保存します。
+
+### 現在の制限
+
+対象は作業ごとにローカルの文書またはフォルダー一つです。フォルダー内の変更は検出しません。ファイルの変更・移動後は対象を指定し直し、改めて確認します。実行ファイル、スクリプト、ネットワーク上の資料は対象外です。
+
+新ホームの記録は従来の `work` コマンドや月報には自動集計されません。過去の問題を次の作業に提案する機能も今後の検討事項です。[操作と復旧の手順](docs/USAGE.md) · [設計と検証項目](docs/workspace-design.md)
+
+## 旧版 v1.5.0-rc2 をお使いの方へ
+
+[RC2](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc2) では、今日の成果と次の一手を案件ごとに記録し、前日以前の作業を再開できます。サンプルのCSV、同日中の複数作業の再開、項目ごとの判定は RC3 から使えます。
+
+<details>
+<summary><strong>RC2 の初期設定と、週明けに作業を再開する例</strong></summary>
+
+### 金曜に記録し、月曜に再開する
 
 金曜、CSV の文字化けを再現できたところで「今日」に成果と次に試すことを保存します。週明けに「前回の続き」から案件を選ぶと、次のように作業の続きを確認できます。
 
@@ -22,7 +86,7 @@ Windows 10 / 11 向けのリリース候補版（RC）です。
 
 「ここから再開」を押すと、その日の記録に再開したことが残ります。作業の完了や指標達成は別に確認します。
 
-## Windows で始める
+### Windows で始める
 
 ### 1. ZIP を展開して起動する
 
@@ -49,7 +113,7 @@ ZIP 全体を展開し、`gui\kaizenlog-home.exe` を開きます。Python と T
 - **日誌と日報** は、既定で `01 Daily Notes/YYYY-MM-DD.md` にまとまります。KaizenLog は管理マーカーで囲んだ部分を更新し、その外側の手書き本文は保持します。
 - **本人の入力履歴** は `.kaizenlog/human/YYYY-MM-DD.json` に保存します。同じ日・同じ案件で保存し直すと、空欄を含む2項目を差し替えます。片方だけ直すときも、残したい内容が両方の欄にあるか確認してください。
 
-## 記録を振り返る
+### 記録を振り返る
 
 | 知りたいこと | 操作 |
 | --- | --- |
@@ -61,7 +125,9 @@ ZIP 全体を展開し、`gui\kaizenlog-home.exe` を開きます。Python と T
 
 「改善」には、過去7日間の候補から次に試すものを最大1件表示します。観測値がなければ「未判定」です。指標の変化だけでは、その工夫が効いたかどうかはわかりません。
 
-## コマンドで使う
+</details>
+
+## 日誌と従来の案件履歴をコマンドで使う
 
 Windows 版では、展開先で PowerShell を開き、以下の `kaizenlog` を `.\cli\kaizenlog.exe` に置き換えてください。
 
@@ -132,7 +198,7 @@ kaizenlog advise --date 2026-12-11 --dry-run
 
 `handoff`、`coach`、`abtest` の使い方は[手順書](docs/USAGE.md#計測から調教へ第27弾)を参照してください。通常の `coach` は提案ファイルと diff を作成します。管理対象の coach 区間へ書き込むのは `coach --apply <proposal-file>` だけです。
 
-ChatGPT、Claude.ai、Gemini の会話イベントをローカルに書き出すには、ソース内の [Chrome 拡張](browser-extension/README.md)を使います。
+ChatGPT、Claude.ai、Gemini の会話イベントをローカルに書き出すには、別途 [Chrome 拡張の手順](https://github.com/awano27/KaizenLog-/blob/main/browser-extension/README.md)を確認してください。拡張機能は Windows ZIP に含まれません。
 
 **M365 Copilot 改善アシストは未実装です。** Microsoft Graph・テナント連携、会話の自動取得、自動送信、カスタム指示の自動変更には対応していません。
 
@@ -141,12 +207,14 @@ ChatGPT、Claude.ai、Gemini の会話イベントをローカルに書き出す
 ## 困ったとき
 
 - **次の起動で設定が見つからない** — `%APPDATA%\kaizenlog\config.toml` があるか確認します。`--config` や環境変数 `KAIZENLOG_CONFIG` で指定したファイルが優先されます。
-- **前回の続きが出てこない** — 「案件履歴」で保存した日と案件名を確認し、「次の一手」が残っているか、すでに再開していないかを確認します。
+- **前回の続きが出てこない** — 新ホームでは検索条件と「完了」の一覧を確認します。旧版で日誌に保存した内容は「日誌・詳細」の「案件履歴」で確認できます。
 - **自動計測が表示されない** — `kaizenlog doctor` で ActivityWatch への接続と watcher の状態を確認します。手入力の保存だけでは PC の日次統計は作成されません。
 
-## Python 版と開発環境
+## Python 版と開発への参加
 
-Python 3.11 以降向けに [wheel](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc2/kaizenlog-1.5.0rc2-py3-none-any.whl) と [ソース ZIP](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc2/kaizenlog-source-1.5.0rc2.zip) を配布しています。pipx を使う場合はソースのルートで `pipx install .` を実行します。
+リリース候補 v1.5.0-rc3 の [wheel](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc3/kaizenlog-1.5.0rc3-py3-none-any.whl) と [ソース ZIP](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc3/kaizenlog-source-1.5.0rc3.zip) は Python 3.11 以降向けです。pipx を使う場合はソースのルートで `pipx install .` を実行します。
+
+「会議の前にどこで手が止まったか」「翌日、何を探し直したか」も改善の手がかりです。[Issues](https://github.com/awano27/KaizenLog-/issues) に、使用した版と OS、架空のデータでの再現手順、期待した表示と実際の表示を書いてください。実際の日誌、設定、作業用DB、顧客名やパスを含む画面は添付しないでください。
 
 開発する場合は、リポジトリを取得して仮想環境でテストを実行します。
 
@@ -157,5 +225,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m pytest
 ```
+
+Pull Request には変更理由とテスト結果を添えてください。画面を変えた場合は、架空のサンプルで変更前後を確認できるとレビューしやすくなります。
 
 [使い方手順書](docs/USAGE.md) · [設定例](config.example.toml) · [変更履歴](CHANGELOG.md) · [MIT License](LICENSE)

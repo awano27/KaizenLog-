@@ -4107,6 +4107,7 @@ def build_parser(*, all_commands: bool = True) -> argparse.ArgumentParser:
     from .work_cli import add_work_parser
     add_work_parser(sub)
     home.add_argument("--date", help="対象日 YYYY-MM-DD（省略時は今日）")
+    home.add_argument("--sample", action="store_true", help="設定を読まずに架空の作業を体験")
     # Keep the global --config form intact while accepting the natural
     # ``kaizenlog home --config PATH`` form as well.  The launcher receives a
     # canonical ordered argv below, so it never needs to inspect CLI output.
@@ -4554,6 +4555,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         home_config = getattr(args, "home_config", None)
         config_value = home_config if home_config is not None else getattr(args, "config", None)
         home_argv: list[str] = []
+        if args.sample:
+            home_argv.append("--sample")
         if config_value is not None:
             home_argv.extend(("--config", str(config_value)))
         if getattr(args, "date", None) is not None:

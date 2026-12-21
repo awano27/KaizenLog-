@@ -5,8 +5,6 @@ import json
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-import pytest
-
 from kaizenlog.config import Config
 from kaizenlog.effort import (
     BUCKET_AI_GENERAL,
@@ -236,6 +234,8 @@ def test_e14_monthly_write_marker_only(tmp_path):
 def test_e15_effort_disabled_emits_nothing(tmp_path, monkeypatch):
     """[effort] enabled=false で日誌にも stats にも一切出ない（CLI 経路で検証）。"""
     from kaizenlog.cli import cmd_generate
+    from kaizenlog.collector import ActivityEvent, InputObservation
+    from kaizenlog.reliability import FailureReason, QualityState
     from kaizenlog.vault import EFFORT_MARKER
 
     cfg = Config(vault_dir=tmp_path)
@@ -244,20 +244,22 @@ def test_e15_effort_disabled_emits_nothing(tmp_path, monkeypatch):
     (tmp_path / "01 Daily Notes").mkdir(parents=True, exist_ok=True)
 
     day = date(2026, 8, 2)
-    monkeypatch.setattr(
-        "kaizenlog.cli.collect_events", lambda *a, **k: [], raising=False
-    )
-    try:
-        cmd_generate(cfg, day)
-    except Exception:
-        pytest.skip("generate が本環境の外部依存で動かない（本ケースは CLI 経路専用）")
+    # Use the two collectors called by cmd_generate. A retired collect_events
+    # stub let the test contact a real service and skip any generation error.
+    start = datetime(2026, 8, 2, 10, tzinfo=TZ)
+    event = ActivityEvent(start, start + timedelta(minutes=15), "notepad.exe", "架空の作業")
+    missing = InputObservation(QualityState.MISSING, [], None, FailureReason.INPUT_BUCKET_MISSING)
+    monkeypatch.setattr("kaizenlog.cli.collect_day", lambda *_: ([event], True))
+    monkeypatch.setattr("kaizenlog.cli.collect_input_observation", lambda *_: missing)
+    cmd_generate(cfg, day)
 
     note = (tmp_path / "01 Daily Notes" / f"{day.isoformat()}.md")
-    text = note.read_text(encoding="utf-8") if note.exists() else ""
+    text = note.read_text(encoding="utf-8")
+    assert text.strip()
     assert EFFORT_MARKER not in text
     assert "工数のつけ先" not in text
-    for sp in (tmp_path / ".kaizenlog" / "stats").glob("*.json"):
-        assert "effort" not in json.loads(sp.read_text(encoding="utf-8"))
+    stats = json.loads((cfg.stats_path / f"{day.isoformat()}.json").read_text(encoding="utf-8"))
+    assert "effort" not in stats
 
 
 def test_e15b_effort_enabled_by_default():

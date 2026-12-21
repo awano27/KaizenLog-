@@ -3,9 +3,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from time import monotonic, sleep
-import tkinter as tk
-
-import pytest
 
 from kaizenlog import home_service, journal_service
 from kaizenlog.config import Config
@@ -13,12 +10,8 @@ from kaizenlog.home_gui import HomeController, HomeView, ResultQueue
 from kaizenlog.human_input import load_human_day
 
 
-def test_home_daily_to_month_with_confirmation(tmp_path, monkeypatch):
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("No Tk display available")
-    root.withdraw()
+def test_home_daily_to_month_with_confirmation(tmp_path, monkeypatch, tk_window):
+    root = tk_window
     cfg = Config(vault_dir=tmp_path)
     friday, monday = date(2026, 12, 11), date(2026, 12, 14)
     with ThreadPoolExecutor(max_workers=2) as pool:

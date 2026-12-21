@@ -33,6 +33,7 @@ from .home_service import (
 from .human_input import HumanOperation
 from .work_service import WorkResult, finish_operation, resume_operation
 from .work_history import WorkItem
+from .work_home import WorkHome
 from .journal_service import (
     JournalExecutionResult,
     JournalPreview,
@@ -728,6 +729,7 @@ class HomeView:
 
     def __init__(self, root: object | None, *, controller: HomeController | None = None) -> None:
         self.root = root
+        self.workspace: WorkHome | None = None
         self.controller = controller
         self._text = ""
         self._pending = ""
@@ -770,6 +772,7 @@ class HomeView:
         root_widget.protocol("WM_DELETE_WINDOW", self.on_close)
 
         frame = ttk.Frame(root_widget, padding=10)
+        self._details = frame
         frame.grid(row=0, column=0, sticky="nsew")
         frame.columnconfigure(1, weight=1)
         frame.rowconfigure(4, weight=1)
@@ -1075,11 +1078,25 @@ class HomeView:
 
     def bind_controller(self, controller: HomeController) -> None:
         self.controller = controller
+        if self.root is None:
+            return
+
+        def saved(path: Path) -> None:
+            if controller.on_setup_saved is not None:
+                controller.on_setup_saved(SetupSaveResult("saved", path, None, (path,), (), None, False))
+
+        self.workspace = WorkHome(self.root, self._details, controller.executor, saved)
+        self.home_button = ttk.Button(self._details, text="ホームに戻る", command=self.workspace.show_home)
+        self._buttons.append(self.home_button)
+        self.home_button.grid(row=0, column=3, sticky="e")
+        self.root.bind("<<CloseWorkHome>>", lambda event: self.on_close())
 
     def set_setup_available(self, available: bool) -> None:
         """Keep setup controls usable only before a config is activated."""
 
         self._setup_available = bool(available)
+        if not available and self.workspace and self.controller and self.controller.cfg:
+            self.workspace.start(self.controller.cfg)
         state = "normal" if self._setup_available else "disabled"
         for widget in self._setup_controls:
             try:
@@ -1685,6 +1702,8 @@ class HomeView:
 
     def show_error(self, message: str) -> None:
         self._error = message
+        if self.workspace and not self.workspace.board and not self.workspace._details_visible:
+            self.workspace.welcome(problem=message)
         if hasattr(self, "status_label"):
             self.status_label.configure(text=f"エラー　{message}", wraplength=700)
         self._set_text(self._text + f"\n\nエラー: {message}")
@@ -1716,6 +1735,8 @@ class HomeView:
                 pass
 
     def show_setup_entry(self) -> None:
+        if self.workspace:
+            self.workspace.welcome()
         # Bootstrap keeps the fixture journal readable while adding the setup
         # guidance.  The actual four-field form lives on the persistent
         # ``初期設定`` notebook page built above, so a missing config never
@@ -1761,6 +1782,7 @@ def _main_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--help", action="store_true", help="このヘルプを表示して終了")
     parser.add_argument("--config", metavar="PATH", help="使用する設定ファイル")
+    parser.add_argument("--sample", action="store_true", help="設定を読まずに一時的な架空データで体験")
     parser.add_argument("--date", type=_parse_cli_day, metavar="YYYY-MM-DD", help="表示する対象日")
     return parser
 
@@ -1777,7 +1799,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     config_path: Path | None = None
     config_error: Exception | None = None
     try:
-        config_path = find_config_file(args.config)
+        if not args.sample:
+            config_path = find_config_file(args.config)
     except Exception as exc:
         config_error = exc
 
@@ -1818,6 +1841,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             controller.service = home_service
             controller.draft = prompt_draft
             view.set_setup_available(False)
+            workspace = getattr(view, "workspace", None)
+            if args.date is not None and workspace is not None:
+                workspace.show_details(initial=True)
             activated = True
             controller.load(day)
 
@@ -1846,7 +1872,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         view.bind_controller(controller)
 
-        if config_error is not None:
+        if args.sample:
+            view.workspace.try_sample(standalone=True)
+        elif config_error is not None:
             view.show_error(f"設定を読み込めません: {type(config_error).__name__}: {config_error}")
         elif config_path is None:
             view.show_sample_preview(journal_service.sample_journal(None))

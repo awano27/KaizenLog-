@@ -213,7 +213,12 @@ try {
     Copy-Item -LiteralPath $guiBundle -Destination (Join-Path $output "gui") -Recurse
     Write-EmbeddedModuleInventory $cliInventory (Join-Path $output "cli\embedded-modules.json") "cli/kaizenlog.exe" (Join-Path $output "cli\kaizenlog.exe")
     Write-EmbeddedModuleInventory $guiInventory (Join-Path $output "gui\embedded-modules.json") "gui/kaizenlog-home.exe" (Join-Path $output "gui\kaizenlog-home.exe")
-    foreach ($support in @("README.md", "LICENSE", "docs\USAGE.md")) {
+    # Keep the README's relative links usable in the extracted archive, offline.
+    $supportFiles = @(
+        "README.md", "LICENSE", "CHANGELOG.md", "config.example.toml",
+        "docs\USAGE.md", "docs\workspace-design.md"
+    )
+    foreach ($support in $supportFiles) {
         $supportPath = Join-Path $root $support
         if (-not (Test-Path -LiteralPath $supportPath -PathType Leaf)) { throw "Missing portable support file: $support" }
         $supportDestination = Join-Path $output $support
@@ -222,6 +227,7 @@ try {
         Copy-Item -LiteralPath $supportPath -Destination $supportDestination
     }
     $readmeAssets = @(
+        "workspace.png",
         "hero.svg",
         "slide-overview.png",
         "section-start.svg",
@@ -245,10 +251,12 @@ try {
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath (Join-Path $output "cli") -Destination (Join-Path $stage "cli") -Recurse
     Copy-Item -LiteralPath (Join-Path $output "gui") -Destination (Join-Path $stage "gui") -Recurse
-    Copy-Item -LiteralPath (Join-Path $output "README.md") -Destination (Join-Path $stage "README.md")
-    Copy-Item -LiteralPath (Join-Path $output "LICENSE") -Destination (Join-Path $stage "LICENSE")
-    New-Item -ItemType Directory -Force -Path (Join-Path $stage "docs"), (Join-Path $stage "assets") | Out-Null
-    Copy-Item -LiteralPath (Join-Path $output "docs\USAGE.md") -Destination (Join-Path $stage "docs\USAGE.md")
+    foreach ($support in $supportFiles) {
+        $destination = Join-Path $stage $support
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $output $support) -Destination $destination
+    }
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage "assets") | Out-Null
     Copy-Item -LiteralPath (Join-Path $output "assets\readme") -Destination (Join-Path $stage "assets\readme") -Recurse
     Copy-Item -LiteralPath (Join-Path $output "portable-resources.json") -Destination (Join-Path $stage "portable-resources.json")
     $zipPath = Join-Path $output "kaizenlog-portable-windows-x64.zip"
