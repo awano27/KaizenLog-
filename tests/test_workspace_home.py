@@ -1,8 +1,6 @@
 """Exercise the primary launcher and real Tk controls against fictional data only."""
 
-import gc
 import sys
-import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -26,30 +24,13 @@ def settle(home):
     pytest.fail("work home did not settle")
 
 
-@pytest.fixture(scope="module")
-def tk_host():
-    # One Tcl interpreter, but a fresh application window for every test.
-    try:
-        host = tk.Tk()
-    except tk.TclError as exc:
-        if "display" not in str(exc).lower():
-            raise
-        pytest.skip(f"Tk display unavailable: {exc}")
-    host.withdraw()
-    yield host
-    host.destroy()
-    # Collect cycles containing Tk variables on their owning thread before the next
-    # module starts workers (which can otherwise trigger Python's cyclic collector).
-    gc.collect()
-
-
 @pytest.fixture
-def desktop(tmp_path, monkeypatch, tk_host):
+def desktop(tmp_path, monkeypatch, tk_host, tk_window):
     monkeypatch.chdir(tmp_path)
     for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(tmp_path / name))
     monkeypatch.delenv("KAIZENLOG_CONFIG", raising=False)
-    root = tk.Toplevel(tk_host)
+    root = tk_window
 
     def unexpected_dialog(*args, **kwargs):
         pytest.fail("Unexpected interactive prompt in automated GUI test")
@@ -62,7 +43,6 @@ def desktop(tmp_path, monkeypatch, tk_host):
         "messagebox.showerror",
     ):
         monkeypatch.setattr("tkinter." + target, unexpected_dialog)
-    root.withdraw()
     failures = []
     monkeypatch.setattr(tk_host, "report_callback_exception", lambda *info: failures.append(info[1]))
     with ThreadPoolExecutor(max_workers=2) as pool:
