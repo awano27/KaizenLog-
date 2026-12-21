@@ -4,7 +4,7 @@
 
 会議の前に、作業中のファイルを一つ置くか、メモを一行残します。戻ると、どこまで自分で確かめたか、何が残っているかが分かります。確認結果は日報や次の依頼にも使えます。
 
-KaizenLog は Windows 向けの個人用ツールです。記録は手元のフォルダーに保存します。**AIの契約、APIキー、ActivityWatch、Obsidian は不要です。** 見積書の検算や会議資料の確認にも使えます。
+KaizenLog は Windows 向けの個人用ツールです。本人のメモだけで日誌や日報の下書きを作り、手元のフォルダーに保存できます。**AIの契約、APIキー、ActivityWatch、Obsidian は不要です。** 見積書の検算や会議資料の確認にも使えます。
 
 **[Windows 10 / 11 版をダウンロード（x64・ZIP）](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc3/kaizenlog-portable-windows-x64.zip)**　[リリース候補 v1.5.0-rc3](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc3) · [SHA-256](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc3/SHA256SUMS.txt)
 
