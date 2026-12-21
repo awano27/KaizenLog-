@@ -11,6 +11,7 @@
     "LICENSE",
     "CHANGELOG.md",
     "docs/USAGE.md",
+    "docs/workspace-design.md",
     "pyproject.toml",
     "config.example.toml"
   ],

@@ -1,3 +1,3 @@
-"""KaizenLog: Windowsの日々の操作記録をMarkdown日誌にし、LLMが改善提案を行うツール。"""
+"""KaizenLog は、中断した仕事と本人の確認結果を手元に残す Windows 用ツールです。"""
 
-__version__ = "1.5.0rc2"
+__version__ = "1.5.0rc3"
