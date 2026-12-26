@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterator
+import unicodedata
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -103,6 +104,11 @@ def _text(value: str, limit: int = 500, *, required: bool = False) -> str:
     return value
 
 
+def check_key(label: str) -> str:
+    """Treat half/full-width and trailing punctuation variants as one suggestion."""
+    return " ".join(unicodedata.normalize("NFKC", label).split()).rstrip("?.。").casefold()
+
+
 def _decode(row: tuple) -> Task:
     try:
         task_id, revision, event, at, payload = row
@@ -139,6 +145,7 @@ def _decode(row: tuple) -> Task:
 
 _COLUMNS = "task_id, revision, event, at, payload"
 _FORMAT = 1
+WriteCheck = Callable[[sqlite3.Connection], None]
 
 
 class Board:
@@ -213,6 +220,46 @@ class Board:
             rows = db.execute(f"SELECT {_COLUMNS} FROM events WHERE task_id=? ORDER BY seq DESC", (task_id,))
             return tuple(map(_decode, rows))
 
+    def past_checks(self, before: date) -> dict[date, tuple[Check, ...]]:
+        """Rebuild an explicitly requested past report from immutable revisions.
+
+        A correction replaces the original verdict. Rechecks on another day
+        start a separate entry, and a cancellation undoes the current verdict.
+        A new attachment leaves the old day's history on its old version.
+        """
+        days: dict[date, dict[tuple[str, str], Check]] = {}
+        active: dict[str, dict[str, date]] = {}
+        with self._connection() as db:
+            rows = db.execute(
+                f"""SELECT {_COLUMNS} FROM events
+                    WHERE event IN ('judge','correct','recheck','reset','remove','attach')
+                    ORDER BY seq"""
+            )
+            for task in map(_decode, rows):
+                old = active.get(task.id, {})
+                current = {}
+                for check in task.checks:
+                    if not check.checked_at:
+                        continue
+                    day = datetime.fromisoformat(check.checked_at).date()
+                    current[check.id] = day
+                    if day < before:
+                        days.setdefault(day, {})[task.id, check.id] = check
+                for key, day in old.items():
+                    if day >= before:
+                        continue
+                    # Only an explicit recheck establishes a second day. RC3
+                    # sometimes moved checked_at on a correction, including
+                    # when the user revoked permission to share the old text.
+                    if (
+                        (task.event in ("reset", "remove") and key not in current)
+                        or (task.event == "correct" and current.get(key) != day)
+                        or (task.event == "attach" and task.updated_at.date() == day)
+                    ):
+                        days[day].pop((task.id, key), None)
+                active[task.id] = current
+        return {day: tuple(items.values()) for day, items in days.items()}
+
     def project_history(self, task: Task) -> tuple[Task, ...]:
         """Include only jobs still assigned to this project. Unnamed jobs stand alone."""
         if not task.project:
@@ -239,7 +286,10 @@ class Board:
         if actual != expected:
             raise Conflict("ほかの画面で作業が更新されました。「再読み込み」で最新の内容を確認してください。")
 
-    def _save(self, original: Task | None, changed: Task) -> Task:
+    def _save(
+        self, original: Task | None, changed: Task, *,
+        verify_target: bool = False, validate: WriteCheck | None = None,
+    ) -> Task:
         data = asdict(changed)
         for key in ("id", "revision", "event", "updated_at"):
             del data[key]
@@ -257,6 +307,12 @@ class Board:
             ):
                 return latest
             self._assert_current(latest, original)
+            if validate:
+                validate(db)
+            # A writer may have waited for the lock while the document changed.
+            # Compare the exact approved version after checking the current revision.
+            if verify_target:
+                self._require_target(changed)
             if changed != original:
                 db.execute(
                     f"INSERT INTO events ({_COLUMNS}) VALUES (?,?,?,?,?)",
@@ -264,11 +320,11 @@ class Board:
                 )
         return changed
 
-    def _change(self, task: Task, event: str, **fields) -> Task:
+    def _change(self, task: Task, event: str, *, verify_target: bool = False, **fields) -> Task:
         updated = replace(task, **fields)
         if updated != task:
             updated = replace(updated, updated_at=self.now(), revision=task.revision + 1, event=event)
-        return self._save(task, updated)
+        return self._save(task, updated, verify_target=verify_target)
 
     def create(
         self,
@@ -314,12 +370,13 @@ class Board:
             task, "edit", **{k: _text(v, limits[k], required=k == "title") for k, v in fields.items()}
         )
 
-    def pause(self, task: Task) -> Task:
+    def pause(self, task: Task, *, next_step: str = "") -> Task:
         if task.status == "done":
             raise ValueError("完了した作業は「作業に戻す」を選んでください。")
-        if task.status == "paused":
+        step = _text(next_step) or task.next_step
+        if task.status == "paused" and step == task.next_step:
             return self._save(task, task)
-        return self._change(task, "pause", status="paused", paused_at=self.now())
+        return self._change(task, "pause", status="paused", paused_at=self.now(), next_step=step)
 
     def resume(self, task: Task) -> Task:
         if task.status == "done":
@@ -329,8 +386,7 @@ class Board:
     def complete(self, task: Task) -> Task:
         if any(c.state != "confirmed" for c in task.checks):
             raise ValueError("未確認または要調査の項目が残っています。")
-        self._require_target(task)
-        return self._change(task, "complete", status="done")
+        return self._change(task, "complete", status="done", verify_target=True)
 
     def reopen(self, task: Task) -> Task:
         if task.status != "done":
@@ -341,10 +397,32 @@ class Board:
         if task.status == "done":
             raise ValueError("先に作業に戻してください。")
         label = _text(label, 240, required=True)
-        if any(c.label == label for c in task.checks):
+        key = check_key(label)
+        if any(check_key(c.label) == key for c in task.checks):
             raise ValueError("同じ確認項目が既にあります。")
         check = Check(uuid4().hex, label)
         return self._change(task, "add", checks=(*task.checks, check))
+
+    def add_checks(
+        self, task: Task, labels: Iterable[str], *, validate: WriteCheck | None = None
+    ) -> Task:
+        """Commit an explicit selection as one operation, preserving existing verdicts."""
+        if task.status == "done":
+            raise ValueError("先に作業に戻してください。")
+
+        seen = {check_key(c.label) for c in task.checks}
+        checks = list(task.checks)
+        for text in labels:
+            label = _text(text, 240, required=True)
+            if check_key(label) not in seen:
+                checks.append(Check(uuid4().hex, label))
+                seen.add(check_key(label))
+        if len(checks) == len(task.checks):
+            raise ValueError("確認する項目を選んでください。既にある項目は追加しません。")
+        updated = replace(
+            task, checks=tuple(checks), revision=task.revision + 1, updated_at=self.now(), event="add",
+        )
+        return self._save(task, updated, validate=validate)
 
     @staticmethod
     def _item(task: Task, check_id: str) -> Check:
@@ -362,7 +440,7 @@ class Board:
     def review(
         self,
         task: Task,
-        check_id: str,
+        check_id: str | None,
         state: Verdict,
         *,
         observed: str = "",
@@ -370,17 +448,24 @@ class Board:
         request: str = "",
         follow_up: str = "",
         share: bool = False,
+        recheck: bool = False,
     ) -> Task:
         """A judgement can only be made here, bound to one item and document version."""
-        old = self._item(task, check_id)
+        if check_id is None:
+            if task.checks or task.status == "done":
+                raise ValueError("未完了で確認項目がない作業を選んでください。")
+            if state == "pending" and not observed.strip():
+                raise ValueError("観測を入力するか、判定を選んでください。")
+            old = Check(uuid4().hex, task.title)
+        else:
+            old = self._item(task, check_id)
+        if recheck and (not old.checked_at or state == "pending"):
+            raise ValueError("再確認では確認済みか要調査を選んでください。")
         if state == "pending":
             evidence = _text(observed, 1500)
-            if evidence:
-                self._require_target(task)
             check = Check(old.id, old.label, observed=evidence)
             event = "observe" if old.state == "pending" else "reset"
         else:
-            self._require_target(task)
             check = Check(
                 old.id,
                 old.label,
@@ -390,31 +475,39 @@ class Board:
                 share,
                 _text(request) if state == "investigate" else "",
                 _text(follow_up) if state == "investigate" else "",
-                self.now().isoformat(),
+                self.now().isoformat() if recheck or not old.checked_at else old.checked_at,
             )
-            if (old.state, old.observed, old.result) == (check.state, check.observed, check.result):
-                check = replace(check, checked_at=old.checked_at)
-                if check == old:
-                    return self._save(task, task)
-            event = "judge" if old.state == "pending" else "correct"
-        return self._change(task, event, checks=tuple(check if c.id == check_id else c for c in task.checks))
+            event = "recheck" if recheck else "judge" if old.state == "pending" else "correct"
+        checks = (check,) if check_id is None else tuple(check if c.id == check_id else c for c in task.checks)
+        return self._change(
+            task, event, verify_target=True,
+            checks=checks,
+        )
 
     @staticmethod
     def inspect(task: Task) -> str:
         return work_files.inspect_file(Path(task.target), task.stamp) if task.target else "none"
 
     def _require_target(self, task: Task) -> None:
-        if self.inspect(task) not in ("none", "current"):
-            raise Conflict("対象が移動・変更されたか、読み取れません。確認する対象を指定し直してください。")
+        state = self.inspect(task)
+        if state == "changed":
+            raise Conflict("対象が変更されました。再読み込みして、確認する版を選び直してください。")
+        if state == "missing":
+            raise Conflict("対象が見つかりません。移動先を指定し直してください。")
+        if state != "none" and state != "current":
+            raise Conflict("対象を読み取れません。権限と使用状況を確認し、再読み込みしてください。")
 
-    def attach(self, task: Task, path: Path) -> Task:
-        stamp = work_files.fingerprint(path)
+    def attach(self, task: Task, path: Path, *, expected_stamp: str | None = None) -> Task:
+        stamp = work_files.fingerprint(path) if expected_stamp is None else expected_stamp
+        if not stamp:
+            raise Conflict("版を照合できません。再読み込みして対象を指定し直してください。")
         if (task.target, task.stamp) == (str(path), stamp):
-            return self._save(task, task)
+            return self._save(task, task, verify_target=True)
         title = path.name if task.target and task.title == Path(task.target).name else task.title
         return self._change(
             task,
             "attach",
+            verify_target=True,
             target=str(path),
             stamp=stamp,
             title=title,

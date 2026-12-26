@@ -1,10 +1,8 @@
 """Fictional example for the temporary sample workspace only."""
 
-from dataclasses import replace
 from pathlib import Path
 
-from .work_drafts import Drafts
-from .workspace import Board, Task
+from .workspace import Board
 
 OBSERVED = "CSVをExcelで開くと、会員番号「00127」が「127」と表示されます。"
 RESULT = "Excelで会員番号の先頭ゼロが消える"
@@ -32,17 +30,3 @@ def seed(board: Board) -> str:
     )
     task = board.add_check(task, "会員番号の先頭ゼロがExcelでも残るか")
     return task.checks[1].id
-
-
-def illustrate(drafts: Drafts, task: Task, example_id: str) -> Drafts:
-    """Only substitute the known example. Never interpolate arbitrary observations."""
-    if any(
-        c.id == example_id
-        and c.state == "investigate"
-        and c.share
-        and c.observed == OBSERVED
-        and c.result == RESULT
-        for c in task.checks
-    ):
-        return replace(drafts, request=drafts.request.replace(RESULT + "。", OBSERVED, 1))
-    return drafts
