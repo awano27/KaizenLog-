@@ -6,7 +6,7 @@
 
 KaizenLog は Windows 向けの個人用ツールです。本人のメモだけで日誌や日報の下書きを作り、手元のフォルダーに保存できます。**AIの契約、APIキー、ActivityWatch、Obsidian は不要です。** 見積書の検算や会議資料の確認にも使えます。
 
-**[Windows 版をダウンロード（v1.5.0-rc4・x64）](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc4/kaizenlog-portable-windows-x64.zip)**　[変更点と配布ファイル](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc4)
+**[Windows 10 / 11 版をダウンロード（v1.5.0-rc4・x64）](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc4/kaizenlog-portable-windows-x64.zip)**　[変更点と配布ファイル](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc4) ・ [SHA-256](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc4/SHA256SUMS.txt)
 
 RC4 はプレリリースです。RC3 でファイル付き作業の完了や版の変更が反映されないことがある問題と、日誌への再反映で本人の追記が消える問題を修正しました。[更新前の注意](#新しいホームを試す)もご確認ください。
 
@@ -54,7 +54,7 @@ python -m venv .venv
 
 **旧版から更新する場合**は、先に KaizenLog を閉じ、設定ファイルと保存先を隠しフォルダー `.kaizenlog` ごとバックアップします。ZIP は旧版と別のフォルダーに展開してください。RC4で反映した日報は追記を守るため、RC3からの再反映が止まります。日誌の区切りを削除せず、RC4で更新してください。旧版を試すときは保存先のコピーを使ってください。
 
-**自分の仕事を始めるとき**は `--sample` を外します。初回は「自分の仕事で始める」で保存先を確認し、「この場所で始める」を押します。設定済みならその設定を使います。既存の日誌や案件履歴は「日誌・詳細」から開けます。
+**自分の仕事を始めるとき**は、`--sample` で開いた画面の「体験を終了」を押し、`gui\kaizenlog-home.exe` を開き直します。上の手順でソースから試した場合は `.\.venv\Scripts\kaizenlog.exe home` で起動します。初回は「自分の仕事で始める」で保存先を確認し、「この場所で始める」を押します。設定済みならその設定を使います。既存の日誌や案件履歴は「日誌・詳細」から開けます。
 
 - **別の作業を残す**　上の欄に一行入力するか、文書かフォルダーを一つドロップします。同じ案件でも仕事ごとに保存できます。
 - **探して戻る**　件数にかかわらず検索できます。「未確認」「要調査」「ファイル再確認」で全ページから絞り込みます。前日までの要調査と今日の実績を分けて表示します。
