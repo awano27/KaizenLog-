@@ -119,13 +119,19 @@ def fingerprint(path: Path) -> str:
     return "file:" + digest.hexdigest()
 
 
-def inspect_file(path: Path, stamp: str) -> FileState:
+def inspect_version(path: Path, stamp: str) -> tuple[FileState, str]:
+    """Keep the observed version together with the status shown for approval."""
     try:
-        return "current" if fingerprint(path) == stamp else "changed"
+        actual = fingerprint(path)
+        return ("current" if actual == stamp else "changed"), actual
     except (FileNotFoundError, NotADirectoryError):
-        return "missing"
+        return "missing", ""
     except (OSError, ValueError):
-        return "unavailable"
+        return "unavailable", ""
+
+
+def inspect_file(path: Path, stamp: str) -> FileState:
+    return inspect_version(path, stamp)[0]
 
 
 def open_local(path: Path, stamp: str) -> None:

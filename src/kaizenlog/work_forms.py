@@ -7,8 +7,11 @@ from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
 from . import work_sample
-from .work_drafts import Drafts, check_sources
-from .work_journal import preview_entry, save_entry
+from .privacy import PrivacyError
+from .work_drafts import Drafts, _cleaner, check_sources, masking_reason, shared_lines
+from .work_journal import EntryPreview, preview_entry, save_entry
+from .work_journal_ui import JournalReview
+from .work_steps import use_steps
 from .work_ui import (
     ALERT,
     BASE,
@@ -19,11 +22,14 @@ from .work_ui import (
     MINT,
     PAPER,
     SOFT,
+    Scroller,
     button,
     dialog,
     entry,
     frame,
     label,
+    lock_editor,
+    scroll_under_pointer,
 )
 from .workspace import VERDICTS, Check, Task
 
@@ -32,142 +38,256 @@ if TYPE_CHECKING:
 
 
 class CheckEditor:
-    def __init__(self, home: WorkHome, task: Task, check: Check):
-        self.home, self.task, self.check = home, task, check
-        self.win = dialog(home.root, "確認結果を記録", 610)
-        form = frame(self.win, padx=22, pady=18)
-        form.grid(sticky="nsew")
+    """A correction keeps its date. A new check never inherits sharing consent."""
+
+    def __init__(self, home: WorkHome, task: Task, check: Check | None, *, recheck=False):
+        self.home, self.task, self.recheck = home, task, recheck
+        self.check_id = check.id if check else None
+        self.check = check = check or Check("", task.title)
+        self.correcting = bool(check.checked_at) and not recheck
+        title = "今日、再確認した結果" if recheck else "記録を訂正" if self.correcting else "確認結果を記録"
+        scale = max(1, home.root.winfo_fpixels("1i") / 96)
+        width = min(round(620 * scale), home.root.winfo_screenwidth() - 50)
+        self.win = dialog(home.root, title, width)
+        self.win.rowconfigure(0, weight=1)
+        self.scroll = Scroller(self.win)
+        self.scroll.grid(row=0, column=0, sticky="nsew")
+        self.scroll.canvas.configure(width=width)
+        form = frame(self.scroll.body, padx=20, pady=12)
+        form.pack(fill="x")
         form.columnconfigure(1, weight=1)
-        label(form, check.label, bold=True, size=15, wraplength=550).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 12)
+        wrap = width - 68
+        label(form, check.label, bold=True, size=14, wraplength=wrap).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 6)
         )
+        if check.checked_at:
+            day = check.checked_at[:10]
+            caption = (
+                f"前回は {day}。同じ判定でも、今日の確認として記録します。"
+                if recheck
+                else f"{day} の記録を直します。確認日は変わりません。"
+            )
+            label(form, caption, fg=SOFT, wraplength=wrap).grid(row=1, columnspan=2, sticky="w", pady=(0, 8))
         self.state = tk.StringVar(self.win, check.state)
-        self.share = tk.BooleanVar(self.win, check.share)
+        self.share = tk.BooleanVar(self.win, check.share and not recheck)
+        self._last_state = check.state
+        self._results = {check.state: check.result}
+        self._old_observation = ""
         self.radios = {}
-        label(form, "本人の判定", bold=True).grid(row=1, column=0, sticky="w")
-        choices = frame(form, BASE, padx=4, pady=5)
-        choices.grid(row=1, column=1, sticky="ew")
+        label(form, "本人の判定", bold=True).grid(row=2, column=0, sticky="w")
+        choices = frame(form, BASE, padx=4, pady=4)
+        choices.grid(row=2, column=1, sticky="ew")
         for key, name in VERDICTS.items():
             choice = tk.Radiobutton(
                 choices,
                 text=name,
                 variable=self.state,
                 value=key,
+                state="disabled" if recheck and key == "pending" else "normal",
                 command=self._state_changed,
                 bg=BASE,
                 activebackground=BASE,
                 fg=ALERT if key == "investigate" else INK,
                 font=(FONT, 11, "bold"),
-                padx=8,
+                padx=6,
             )
             choice.pack(side="left")
             self.radios[key] = choice
-        self._original_state = check.state
-        self.extra = []
-        for i, (key, title) in enumerate(
-            (
-                ("observed", "観測メモ（手元のみ）"),
-                ("result", "確認結果"),
-                ("request", "AIに頼みたいこと"),
-                ("follow_up", "次の自分へ"),
-            ),
-            2,
+            self.scroll.watch(choice)
+        self._fields = {}
+        self._values = {}
+        for row, key, name in (
+            (3, "observed", "自分用の観測"),
+            (4, "follow_up", "次の自分へ"),
+            (6, "result", "共有してよい確認結果"),
+            (7, "request", "AIに頼みたいこと"),
         ):
-            caption = label(form, title)
-            caption.grid(row=i, column=0, sticky="w", padx=(0, 12))
-            field = entry(form, getattr(check, key), width=42)
-            field.grid(row=i, column=1, sticky="ew", ipady=4, pady=6)
+            caption = label(form, name)
+            caption.grid(row=row, column=0, sticky="w", padx=(0, 12))
+            initial = "" if recheck and key == "observed" else getattr(check, key)
+            value = self._values[key] = tk.StringVar(self.win, initial)
+            field = entry(form, width=16, textvariable=value)
+            field.grid(row=row, column=1, sticky="ew", ipady=4, pady=4)
+            self._fields[key] = (caption, field)
             setattr(self, key, field)
-            if key in ("request", "follow_up"):
-                self.extra.extend((caption, field))
+            self.scroll.watch(field)
+        # Keep the input column in place when optional sharing fields appear.
+        form.columnconfigure(0, minsize=self._fields["result"][0].winfo_reqwidth() + 12)
         self.share_box = tk.Checkbutton(
             form,
-            text="確認結果とAIに頼みたいことを共有用の下書きに使う",
+            text="日報とAIへの追加依頼に共有文を使う",
             variable=self.share,
-            font=(FONT, 10),
+            command=self._show_fields,
+            font=(FONT, 10, "bold"),
             bg=PAPER,
             activebackground=PAPER,
             fg=INK,
+            anchor="w",
         )
-        self.share_box.grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.explanation = label(form, "", size=10, fg=SOFT, wraplength=550)
-        self.explanation.grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 10))
-        if home.sample and home.example_id == check.id:
-            example = frame(form, MINT, padx=10, pady=7)
-            example.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(6, 12))
+        self.share_box.grid(row=5, column=0, columnspan=2, sticky="w", pady=(5, 2))
+        self.share_box.lift(self.follow_up)  # Tab goes from consent to the newly visible result.
+        self.scroll.watch(self.share_box)
+        self.explanation = label(form, "", fg=SOFT, wraplength=wrap)
+        self.explanation.grid(row=8, column=0, columnspan=2, sticky="w", pady=(4, 6))
+        self._paper = frame(form, BASE)
+        self._paper.grid(row=9, column=0, columnspan=2, sticky="ew")
+        self.preview = tk.Text(
+            self._paper,
+            font=(FONT, 10),
+            fg=INK,
+            bg=BASE,
+            relief="flat",
+            wrap="char",
+            height=4,
+            width=30,
+            padx=10,
+            pady=6,
+            takefocus=True,
+        )
+        bar = ttk.Scrollbar(self._paper, command=self.preview.yview)
+        self.preview.configure(yscrollcommand=bar.set)
+        self.preview.tag_configure("heading", foreground=BRAND, font=(FONT, 10, "bold"))
+        bar.pack(side="right", fill="y")
+        self.preview.pack(fill="both", expand=True)
+        self.preview.bind("<Tab>", lambda _: self.preview.tk_focusNext().focus_set() or "break")
+        self.preview.bind("<Shift-Tab>", lambda _: self.preview.tk_focusPrev().focus_set() or "break")
+        self.scroll.watch(self.preview)
+        if home.sample and check.id and home.example_id == check.id and check.state == "pending":
+            example = frame(form, MINT, padx=10, pady=5)
+            example.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(6, 0))
             label(example, "架空の表示例　00127 → 127", fg=BRAND, bold=True).pack(side="left")
             self.example_button = button(example, "この例を入力", self.fill_example, kind="outline")
             self.example_button.pack(side="right")
-        actions = frame(form)
-        actions.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        button(actions, "項目を外す", self.remove, kind="quiet").pack(side="left")
+            self.scroll.watch(self.example_button)
+        actions = frame(self.win, padx=20, pady=10)
+        actions.grid(row=1, column=0, sticky="ew")
+        if self.check_id and not recheck:
+            button(actions, "項目を外す", self.remove, kind="quiet").pack(side="left")
         self.save_button = button(actions, "結果を保存", self.save, kind="primary")
         self.save_button.pack(side="right")
         button(actions, "キャンセル", self.win.destroy).pack(side="right", padx=8)
         self.win.bind("<Control-Return>", lambda e: self.save())
+        self.win.bind("<MouseWheel>", scroll_under_pointer, add="+")
+        form.bind("<Configure>", self._size_body)
+        try:
+            self._clean = _cleaner(home.board)
+        except PrivacyError:
+            self._clean = None
+        for key in ("result", "request"):
+            self._values[key].trace_add("write", self._preview)
         self._state_changed()
         self.radios["confirmed" if check.state == "pending" else check.state].focus_set()
 
+    def _size_body(self, event):
+        # Keep actions reachable even with a long question or a large display font.
+        height = min(event.widget.winfo_reqheight(), self.win.winfo_screenheight() - 175)
+        self.scroll.canvas.configure(height=height)
+        if self.win.winfo_ismapped():
+            bottom = self.win.winfo_screenheight() - height - 140
+            if self.win.winfo_rooty() > bottom:
+                self.win.geometry(f"+{max(0, self.win.winfo_x())}+{max(0, bottom)}")
+
     def _state_changed(self):
         state = self.state.get()
-        self.result.configure(state="normal")
-        if state != self._original_state and self._original_state != "pending":
-            # Never present an old problem statement as the wording for a new success.
-            for field, old in ((self.observed, self.check.observed), (self.result, self.check.result)):
-                if field.get() == old:
-                    field.delete(0, "end")
+        if state != self._last_state:
+            # Restore an in-progress summary if the user switches back. Never turn
+            # an old failure description into a newly shared success by accident.
+            self._results[self._last_state] = self.result.get()
             self.share.set(False)
+            self._values["result"].set(self._results.get(state, ""))
+            if self.check.checked_at:
+                if self._last_state == self.check.state and self.observed.get() == self.check.observed:
+                    self._old_observation = self.observed.get()
+                    self._values["observed"].set("")
+                elif state == self.check.state and self._old_observation and not self.observed.get():
+                    self._values["observed"].set(self._old_observation)
+            self._last_state = state
+        enabled = "disabled" if state == "pending" else "normal"
+        self.result.configure(state=enabled)
+        self.share_box.configure(state=enabled)
         if state == "pending":
-            self.share.set(False)
-            self.result.configure(state="disabled")
-        self.share_box.configure(state="disabled" if state == "pending" else "normal")
-        self.save_button.configure(
-            text=(
-                "結果を保存"
-                if state != "pending"
-                else "判定を取り消す"
+            action = "判定を取り消す" if self.check.checked_at else "メモを保存"
+        elif self.recheck:
+            action = "再確認を保存"
+        else:
+            action = "訂正を保存" if self.correcting else "結果を保存"
+        self.save_button.configure(text=action)
+        self._show_fields()
+
+    def _show_fields(self):
+        issue = self.state.get() == "investigate"
+        share = self.share.get()
+        for key, visible in (("follow_up", issue), ("result", share), ("request", issue and share)):
+            for widget in self._fields[key]:
+                if visible:
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+        self._preview()
+
+    def _preview(self, *_):
+        state = self.state.get()
+        result = self._values["result"].get().strip()
+        ask = self._values["request"].get().strip() if state == "investigate" else ""
+        text = ""
+        error = False
+        if state == "pending":
+            hint = (
+                "判定を取り消すと、前の結果は履歴だけに残ります。"
                 if self.check.checked_at
-                else "メモを保存"
+                else "判定だけでも保存できます。観測だけを残すと未確認のままです。"
             )
-        )
-        for widget in self.extra:
-            if state == "investigate":
-                widget.grid()
-            else:
-                widget.grid_remove()
-        self.explanation.configure(
-            fg=SOFT,
-            text=(
-                "未確認に戻すと、直前の結果は履歴だけに残ります。"
-                if state == "pending" and self.check.checked_at
-                else "まだ判断できないときは、観測メモだけを残せます。日報や依頼には載りません。"
-                if state == "pending"
-                else "各欄は任意です。チェックを外すと日報と依頼には判定の件数だけを使います。\n"
-                "実際の値や個人情報は観測メモに残し、共有用の欄には書かないでください。"
-            ),
-        )
+        elif not self.share.get():
+            hint = "この項目は件数のみ。自分用の観測や次の手順は共有されません。"
+            if result or ask:
+                hint = "この項目は件数のみ。共有文は手元に保存します。チェックを付けると文面を確認できます。"
+        elif self._clean is None:
+            hint = "非表示の設定を読み取れません。共有をオフにして保存し、設定を確認してください。"
+            error = True
+        else:
+            daily, request = shared_lines(state, result, ask, True, self._clean)
+            day = self.check.checked_at[:10] if self.correcting else "今日"
+            text = f"日報（{day}）\n{daily or '件数のみ'}\nAIへの追加依頼\n{request or '件数のみ'}"
+            hint = "この項目の共有文　実際の値や個人情報は「自分用の観測」に残してください。"
+            if "［非表示］" in text:
+                reasons = dict.fromkeys(masking_reason(s) for s in (result, ask) if s and self._clean(s) != s)
+                if reasons:
+                    error = True
+                    hint = f"{'・'.join(reasons)}を検出したため非表示にします。\n値を省いた例「会員番号の先頭ゼロが消える」"
+        self.explanation.configure(text=hint, fg=ALERT if error else SOFT)
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.insert("1.0", text)
+        if text:
+            for row in (1, 3):
+                self.preview.tag_add("heading", f"{row}.0", f"{row}.end")
+        self.preview.configure(state="disabled", height=min(6, max(4, len(text.splitlines()))))
+        if text:
+            self._paper.grid()
+        else:
+            self._paper.grid_remove()
 
     def fill_example(self):
         self.state.set("investigate")
+        self.share.set(False)
         self._state_changed()
-        for field, text in (
-            (self.observed, work_sample.OBSERVED),
-            (self.result, work_sample.RESULT),
-            (self.request, work_sample.REQUEST),
-            (self.follow_up, work_sample.FOLLOW_UP),
+        for key, text in (
+            ("observed", work_sample.OBSERVED),
+            ("result", work_sample.RESULT),
+            ("request", work_sample.REQUEST),
+            ("follow_up", work_sample.FOLLOW_UP),
         ):
-            field.delete(0, "end")
-            field.insert(0, text)
-        self.share.set(True)
+            self._values[key].set(text)
+        self.share_box.focus_set()
 
     def remove(self):
-        if messagebox.askyesno(
+        if self.check_id and messagebox.askyesno(
             "項目を外す",
             "この項目と結果を現在の一覧・下書きから外しますか？\n以前の状態は履歴に残ります。",
             parent=self.win,
         ):
             self.home.change(
-                lambda: self.home.board.remove_check(self.task, self.check.id),
+                lambda: self.home.board.remove_check(self.task, self.check_id),
                 "確認項目を外しました。",
                 win=self.win,
             )
@@ -177,22 +297,92 @@ class CheckEditor:
         if state == self.check.state == "pending" and not (
             self.observed.get().strip() or self.check.observed
         ):
-            self.explanation.configure(text="観測メモを入力するか、本人の判定を選んでください。", fg=ALERT)
+            self.explanation.configure(text="観測を入力するか、本人の判定を選んでください。", fg=ALERT)
             return
-        values = {
-            "observed": self.observed.get(),
-            "result": self.result.get(),
-            "share": self.share.get(),
-            "request": self.request.get(),
-            "follow_up": self.follow_up.get(),
-        }
-        feedback = (
-            "観測メモを保存しました。判定は未確認のままです。"
-            if state == self.check.state == "pending"
-            else f"「{VERDICTS[state]}」を保存しました。下書きに反映しました。"
-        )
+        if self.share.get() and self._clean is None:
+            self._preview()
+            return
+        values = {key: value.get() for key, value in self._values.items()}
+        values.update(share=self.share.get(), recheck=self.recheck)
+        if state == self.check.state == "pending":
+            feedback = "観測を保存しました。判定は未確認のままです。"
+        elif state == "pending":
+            feedback = "判定を取り消しました。以前の結果は履歴に残ります。"
+        elif self.correcting:
+            feedback = f"{self.check.checked_at[:10]} の記録を訂正しました。日誌は自動で更新されません。"
+        else:
+            feedback = f"「{VERDICTS[state]}」を保存しました。下書きに反映しました。"
         self.home.change(
-            lambda: self.home.board.review(self.task, self.check.id, state, **values), feedback, win=self.win
+            lambda: self.home.board.review(self.task, self.check_id, state, **values),
+            feedback,
+            win=self.win,
+        )
+
+
+class StepPicker:
+    """The previous version is read-only until the new target is adopted."""
+
+    def __init__(self, home: WorkHome, task: Task, *, read_only: bool):
+        self.home, self.task = home, task
+        scale = max(1, home.root.winfo_fpixels("1i") / 96)
+        width = min(round(580 * scale), home.root.winfo_screenwidth() - 50)
+        self.win = dialog(home.root, "前の版で予定していた手順", width)
+        self.win.rowconfigure(1, weight=1)
+        intro = frame(self.win, padx=18, pady=12)
+        intro.grid(row=0, sticky="ew")
+        label(intro, "前の版で予定していた手順", bold=True, size=14).pack(anchor="w")
+        message = (
+            "手元の参考用です。ファイルの版を選び直すと、必要な手順だけを選べます。"
+            if read_only else "未確認の項目に手順だけを表示します。判定、観測、共有の許可は引き継ぎません。"
+        )
+        label(intro, message, fg=SOFT, wraplength=width - 42).pack(anchor="w", pady=(6, 0))
+        self.scroll = Scroller(self.win, BASE)
+        self.scroll.grid(row=1, sticky="nsew")
+        self.scroll.canvas.configure(width=width, height=min(round(210 * scale), 320))
+        self.win.bind("<MouseWheel>", scroll_under_pointer, add="+")
+        self.boxes, self.selected = {}, {}
+        for step in home.step_options:
+            card = frame(self.scroll.body, padx=12, pady=8)
+            card.pack(fill="x", padx=12, pady=(8, 0))
+            if read_only:
+                label(card, step.label, bold=True, wraplength=width - 84).pack(anchor="w")
+            else:
+                variable = tk.BooleanVar(self.win, step.selected)
+                toggle = tk.Checkbutton(
+                    card, text=step.label, variable=variable, bg=PAPER, activebackground=PAPER,
+                    fg=INK, font=(FONT, 11, "bold"), wraplength=width - 100, justify="left",
+                )
+                self.boxes[step.check_id], self.selected[step.check_id] = toggle, variable
+                toggle.pack(anchor="w")
+                self.scroll.watch(toggle, card)
+            label(card, step.instruction, fg=BRAND, wraplength=width - 95).pack(anchor="w", padx=(20, 0))
+        actions = frame(self.win, padx=18, pady=12)
+        actions.grid(row=2, sticky="ew")
+        self.back = button(actions, "戻る", self.win.destroy)
+        self.back.pack(side="left")
+        if not read_only:
+            self.apply = button(actions, "手順だけ使う", self.save, kind="primary")
+            self.apply.pack(side="right")
+            for variable in self.selected.values():
+                variable.trace_add("write", self._changed)
+            self._changed()
+        next(iter(self.boxes.values()), self.back).focus_set()
+
+    def _changed(self, *_):
+        chosen = {key for key, var in self.selected.items() if var.get()}
+        current = {s.check_id for s in self.home.step_options if s.selected}
+        self.apply.configure(
+            state="normal" if chosen != current else "disabled",
+            text="手順の選択を解除" if current and not chosen else "手順だけ使う",
+        )
+
+    def save(self):
+        board = self.home.board
+        ids = tuple(key for key, var in self.selected.items() if var.get())
+        self.home.change(
+            lambda: use_steps(board, self.task, ids),
+            "選んだ手順を表示しました。判定は未確認のままです。" if ids else "手順の選択を解除しました。",
+            win=self.win,
         )
 
 
@@ -220,8 +410,21 @@ class DraftEditor:
         }
         for item in self.tabs.values():
             item.pack(side="left", padx=(0, 6))
-        self.scope = label(body, "", bold=True, wraplength=620)
-        self.scope.grid(row=1, column=0, sticky="w", pady=(14, 8))
+        context = frame(body)
+        context.grid(row=1, column=0, sticky="ew", pady=(14, 8))
+        self.scope = label(context, "", bold=True, wraplength=440)
+        self.scope.pack(side="left", fill="x", expand=True)
+        self.day = drafts.source.day
+        self.days = [self.day, *sorted(drafts.previous_days, reverse=True)]
+        self.reports = {self.day: drafts.daily, **drafts.previous_days}
+        self.day_edits = self.reports.copy()
+        self._saved_reports = self.reports.copy()
+        self.day_picker = ttk.Combobox(
+            context, state="readonly", width=17, font=(FONT, 10),
+            values=[f"{day}（今日）" if day == self.day else str(day) for day in self.days],
+        )
+        self.day_picker.current(0)
+        self.day_picker.bind("<<ComboboxSelected>>", self._change_day)
         paper = frame(body, LINE, padx=1, pady=1)
         paper.grid(row=2, column=0, sticky="nsew")
         self.text = tk.Text(
@@ -246,10 +449,14 @@ class DraftEditor:
         self.info.grid(row=3, column=0, sticky="w", pady=(10, 6))
         actions = frame(body)
         actions.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        button(actions, "閉じる", self.win.destroy).pack(side="left")
+        self.close_button = button(actions, "閉じる", self.close)
+        self.close_button.pack(side="left")
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.bind("<Escape>", self.close)
         self.copy_button = button(actions, "コピー", self.copy, kind="primary", padx=20)
         self.copy_button.pack(side="right")
         self.note_button = button(actions, "日誌に反映…", self.save_note)
+        self.review: JournalReview | None = None
         self.active = None
         self.edits = {key: getattr(drafts, key) for key in DRAFT_NAMES}
         self.switch(tab)
@@ -257,6 +464,28 @@ class DraftEditor:
         self.text.bind("<Tab>", lambda e: self._leave_text(forward=True))
         self.text.bind("<Shift-Tab>", lambda e: self._leave_text(forward=False))
         self.win.bind("<Control-Shift-C>", lambda event: self.copy())
+
+    def close(self, _event=None):
+        if getattr(self.win, "_saving", False) or self.review is not None:
+            return
+        self.edits[self.active] = self.value()
+        self.day_edits[self.day] = self.edits["daily"]
+        changed = [
+            f"{day} の日報" for day, value in self.day_edits.items() if value != self._saved_reports[day]
+        ]
+        changed.extend(
+            DRAFT_NAMES[key] for key, value in self.edits.items()
+            if key != "daily" and value != getattr(self.drafts, key)
+        )
+        if changed and not messagebox.askyesno(
+            "下書きを閉じる",
+            f"{'、'.join(changed[:3])}{' ほか' if len(changed) > 3 else ''}に未保存の編集があります。\n"
+            "編集した文を破棄して閉じますか？\n「いいえ」で下書きに戻れます。",
+            default="no",
+            parent=self.win,
+        ):
+            return
+        self.win.destroy()
 
     def _leave_text(self, *, forward):
         target = self.text.tk_focusNext() if forward else self.text.tk_focusPrev()
@@ -266,14 +495,27 @@ class DraftEditor:
     def value(self) -> str:
         return self.text.get("1.0", "end-1c")
 
+    def _change_day(self, event=None):
+        index = self.day_picker.current()
+        if index < 0 or self.active != "daily":
+            return
+        self.day_edits[self.day] = self.value()
+        self.day = self.days[index]
+        self.edits["daily"] = self.day_edits[self.day]
+        self.active = None
+        self.switch("daily")
+
     def switch(self, key):
         if self.active:
             self.edits[self.active] = self.value()
         self.active = key
         for name, item in self.tabs.items():
             item.configure(bg=BRAND if key == name else BASE, fg=PAPER if key == name else INK)
+        self.day_picker.pack_forget()
+        if key == "daily" and len(self.days) > 1:
+            self.day_picker.pack(side="right")
         scope = {
-            "daily": f"{self.drafts.source.day}　全作業の確認結果",
+            "daily": "全作業の確認結果　／　確認日を選択" if len(self.days) > 1 else f"{self.day}　全作業の確認結果",
             "request": f"依頼の対象　{self.task.title}",
             "handoff": f"作業の続き　{self.task.title}",
             "history": f"案件　{self.task.project or '未指定のため、この作業のみ'}",
@@ -290,7 +532,13 @@ class DraftEditor:
             if key in ("daily", "request")
             else "自分用です。作業名や手元のメモが含まれるため、共有にはご注意ください。"
         )
-        self.info.configure(text=privacy + "\n編集はこの画面を閉じるまで保持します。", fg=SOFT)
+        reminder = (
+            "日誌に反映した追記は、次の反映時に残すか選べます。未反映の編集は閉じると消えます。"
+            if key == "daily" else "編集はこの画面を閉じるまで保持します。"
+        )
+        if key == "daily" and self.day != self.drafts.source.day:
+            privacy = f"{self.day} に確認した当時の版です。訂正・取消を反映し、日誌は操作するまで変更しません。"
+        self.info.configure(text=privacy + "\n" + reminder, fg=SOFT)
 
     def status(self, text, error=False):
         if self.win.winfo_exists():
@@ -320,37 +568,64 @@ class DraftEditor:
         )
 
     def save_note(self):
-        if self.active != "daily":
+        if self.active != "daily" or self.review is not None:
             return
-        value = self.value()
+        value, day = self.value(), self.day
+        generated = self.reports[day]
 
-        def confirm(preview):
-            if not self.win.winfo_exists() or self.active != "daily" or self.value() != value:
-                self.home.feedback("日報が変わったため、日誌への反映を中止しました。", error=True)
-                return
-            if not messagebox.askyesno(
-                "日誌に反映",
-                f"{preview.day} の「作業の確認結果」欄をこの日報で更新します。"
-                f"\n手書きの本文と既存の日報欄は保ちます。\n\n{preview.path}",
-                parent=self.win,
-            ):
+        def unchanged():
+            return self.win.winfo_exists() and self.active == "daily" and self.day == day and self.value() == value
+
+        def failed(reason):
+            self.status(f"日誌に反映できませんでした。{reason}", True)
+
+        def commit(preview: EntryPreview, choice):
+            self.review = None
+            if choice is None:
                 self.status("日誌への反映を取り消しました。")
+                return
+            if not unchanged():
+                failed("日報が変わりました。もう一度下書きを確認してください。")
                 return
 
             def write():
                 with self.board.export_lock():
                     check_sources(self.board, self.drafts)
-                    return save_entry(self.board.cfg, preview)
+                    return save_entry(self.board.cfg, preview, choice=choice)
 
-            self.home._run(
-                write,
-                lambda path: self.status(f"日誌に反映しました。{path.name}"),
-                failure=lambda msg: self.status(msg, True),
-            )
+            restore = lock_editor(self.win)
+
+            def saved(path):
+                restore()
+                if choice == "keep" and preview.kept != value and unchanged():
+                    self.text.delete("1.0", "end")
+                    self.text.insert("1.0", preview.kept)
+                self._saved_reports[day] = preview.kept if choice == "keep" else value
+                self.status(f"日誌に反映しました。{path.name}")
+
+            def write_failed(reason):
+                restore()
+                failed(reason)
+
+            self.home._run(write, saved, failure=write_failed)
+
+        def confirm(preview: EntryPreview):
+            if not unchanged():
+                failed("日報が変わりました。もう一度下書きを確認してください。")
+            elif preview.previous is None:
+                approved = messagebox.askyesno(
+                    "日誌に反映",
+                    f"{preview.day} の「作業の確認結果」欄をこの日報で作成します。"
+                    f"\n手書きの本文と既存の日報欄は保ちます。\n\n{preview.path}",
+                    parent=self.win,
+                )
+                commit(preview, "keep" if approved else None)
+            else:
+                self.review = JournalReview(self.win, preview, lambda choice: commit(preview, choice))
 
         self.home._run(
-            lambda: preview_entry(self.board.cfg, self.drafts.source.day, value),
+            lambda: preview_entry(self.board.cfg, day, value, generated=generated),
             confirm,
-            failure=lambda msg: self.status(msg, True),
+            failure=failed,
             waiting="日誌の保存先を確認しています…",
         )

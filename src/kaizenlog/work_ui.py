@@ -81,6 +81,33 @@ def clear(widget) -> None:
         child.destroy()
 
 
+def lock_editor(win: tk.Toplevel) -> Callable[[], None]:
+    """Keep the exact submitted values on screen until the writer replies."""
+    states = {}
+    pending = list(win.winfo_children())
+    while pending:
+        child = pending.pop()
+        pending.extend(child.winfo_children())
+        if child.winfo_class() in (
+            "Button", "TButton", "TEntry", "TCombobox", "Text", "Radiobutton", "Checkbutton",
+        ):
+            states[child] = str(child["state"])
+            child.configure(state="disabled")
+    win._saving = True
+    old_title = win.title()
+    win.title(old_title + "　保存中…")
+
+    def restore():
+        if win.winfo_exists():
+            win._saving = False
+            win.title(old_title)
+            for child, state in states.items():
+                if child.winfo_exists():
+                    child.configure(state=state)
+
+    return restore
+
+
 class Scroller(tk.Frame):
     """Use natural height for text and expose a scrollbar only when needed."""
 
@@ -95,7 +122,38 @@ class Scroller(tk.Frame):
         self.body = frame(self.canvas, bg)
         self._item = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._item, width=e.width))
+        self._focused = None
+        self.canvas.bind("<Configure>", self._resize)
+
+    def _resize(self, event):
+        self.canvas.itemconfigure(self._item, width=event.width)
+        if self._focused is not None:
+            widget, row = self._focused
+            if widget.winfo_exists() and widget.focus_get() == widget:
+                self.after_idle(self.reveal, row)
+
+    def watch(self, widget, row=None):
+        """Keep the label and its control together during keyboard navigation."""
+        target = row if row is not None else widget
+
+        def focused(_event):
+            self._focused = widget, target
+            self.after_idle(self.reveal, target)
+
+        widget.bind("<FocusIn>", focused, add="+")
+        return widget
+
+    def reveal(self, widget):
+        if not widget.winfo_exists() or not self.winfo_ismapped():
+            return
+        self.update_idletasks()
+        top = widget.winfo_rooty() - self.canvas.winfo_rooty()
+        height = self.canvas.winfo_height()
+        bottom = top + widget.winfo_height()
+        if top < 4 or bottom > height - 4:
+            move = top - 4 if top < 4 or widget.winfo_height() > height - 8 else bottom - height + 4
+            offset = self.canvas.canvasy(0) + move
+            self.canvas.yview_moveto(max(0, offset) / max(1, self.body.winfo_height()))
 
     def _range(self, start, end):
         if float(start) <= 0 and float(end) >= 1:
@@ -105,6 +163,7 @@ class Scroller(tk.Frame):
         self.bar.set(start, end)
 
     def reset(self):
+        self._focused = None
         clear(self.body)
         self.canvas.yview_moveto(0)
 
@@ -124,7 +183,12 @@ def dialog(root: tk.Tk, title: str, width: int = 570) -> tk.Toplevel:
     win.title(title)
     win.transient(root)
     win.minsize(min(width, root.winfo_screenwidth() - 50), 1)
-    win.bind("<Escape>", lambda e: win.destroy())
+    def close(_event=None):
+        if not getattr(win, "_saving", False):
+            win.destroy()
+
+    win.bind("<Escape>", close)
+    win.protocol("WM_DELETE_WINDOW", close)
     win.grab_set()
     win.columnconfigure(0, weight=1)
 
@@ -132,9 +196,10 @@ def dialog(root: tk.Tk, title: str, width: int = 570) -> tk.Toplevel:
         if win.winfo_exists():
             win.update_idletasks()
             w, h = win.winfo_reqwidth(), win.winfo_reqheight()
-            x = max(0, root.winfo_rootx() + (root.winfo_width() - max(w, width)) // 2)
-            y = max(0, root.winfo_rooty() + (root.winfo_height() - h) // 2)
-            win.geometry(f"+{x}+{y}")
+            screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
+            x = min(screen_w - max(w, width) - 12, root.winfo_rootx() + (root.winfo_width() - max(w, width)) // 2)
+            y = min(screen_h - h - 92, root.winfo_rooty() + (root.winfo_height() - h) // 2)
+            win.geometry(f"+{max(0, x)}+{max(0, y)}")
 
     win.after_idle(center)
     return win

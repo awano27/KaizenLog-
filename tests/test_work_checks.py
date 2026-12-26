@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from kaizenlog.config import Config, PrivacyConfig
-from kaizenlog.work_drafts import check_sources, make_drafts, snapshot
+from kaizenlog.work_drafts import check_sources, make_drafts, masking_reason, snapshot
 from kaizenlog.workspace import Board, Conflict
 
 START = datetime(2026, 12, 11, 10, 20, tzinfo=ZoneInfo("Asia/Tokyo"))
@@ -223,15 +223,33 @@ def test_private_text_is_not_implicitly_shared(board):
     assert "CSV" not in private.daily + private.handoff + private.request
 
 
-def test_nonshared_issues_expose_only_one_count_and_one_action(board):
+def test_nonshared_issues_expose_one_count_without_inventing_an_action(board):
     task = board.create("調査")
     for label in ("帳票", "入金"):
         task = board.add_check(task, label)
         task = board.review(task, task.checks[-1].id, "investigate", result=label, request=label)
     drafts = make_drafts(board, task)
     assert "2件" in drafts.daily and "2件" in drafts.request
-    assert drafts.request.count("再現条件") == 1
+    assert drafts.daily == "要調査 2件。"
+    assert drafts.request == "要調査の項目が2件あります。"
     assert "入金" not in drafts.request + drafts.daily
+
+
+def test_waiting_for_an_answer_does_not_promise_a_new_investigation(board):
+    task = board.add_check(board.create("見積書"), "値引き")
+    task = board.review(
+        task,
+        task.checks[0].id,
+        "investigate",
+        result="値引きの承認を確認中",
+        follow_up="自分だけの予定",
+        share=True,
+    )
+    drafts = make_drafts(board, task)
+    for text in (drafts.daily, drafts.request):
+        assert text.endswith("値引きの承認を確認中。")
+        assert "原因" not in text and "自分だけ" not in text
+    assert "自分だけの予定" in drafts.handoff
 
 
 def test_observation_can_be_saved_without_a_verdict_or_shared_text(board):
@@ -292,6 +310,22 @@ def test_even_approved_fields_keep_sensitive_values_out(tmp_path, secret):
     report = make_drafts(board, task)
     assert secret not in report.daily + report.request
     assert "billing" not in report.daily + report.request
+
+
+@pytest.mark.parametrize(
+    "raw, reason",
+    [
+        ("00127", "数字"),
+        ("１２３", "数字"),
+        ("mail@example.test", "メール"),
+        (r"C:\private", "パス"),
+        ("Bearer testSecret", "認証"),
+        ("社内用の言葉", "設定"),
+    ],
+)
+def test_mask_explains_the_reason_without_repeating_the_value(raw, reason):
+    assert reason in masking_reason(raw)
+    assert raw not in masking_reason(raw)
 
 
 def test_unrelated_or_untrusted_edits_cannot_change_an_item(board):

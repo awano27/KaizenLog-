@@ -347,6 +347,11 @@ def test_csv_workflow_through_real_buttons_and_edited_drafts(desktop, monkeypatc
     editor = home.editor
     editor.example_button.invoke()
     assert editor.state.get() == "investigate"
+    assert not editor.share.get()
+    assert "この項目は件数のみ" in editor.explanation["text"]
+    editor.share_box.invoke()
+    assert "先頭ゼロが消える" in editor.preview.get("1.0", "end")
+    assert "00127" not in editor.preview.get("1.0", "end")
     editor.save_button.invoke()
     settle(home)
     assert [c.state for c in home.selected.checks] == ["confirmed", "investigate"]
@@ -361,7 +366,8 @@ def test_csv_workflow_through_real_buttons_and_edited_drafts(desktop, monkeypatc
     assert "00127" not in preview.value()
     preview.text.insert("end", "\n補足を追記")
     preview.tabs["request"].invoke()
-    assert "00127" in preview.value() and "127" in preview.value()
+    assert "00127" not in preview.value() and "127" not in preview.value()
+    assert "先頭ゼロが消える" in preview.value()
     assert "切り分け" in preview.value()
     preview.tabs["handoff"].invoke()
     assert "まずCSVをテキストで開き" in preview.value()
