@@ -175,6 +175,9 @@ class Board:
         uri = self.path.as_uri() + ("?mode=rwc" if write else "?mode=rw")
         with closing(sqlite3.connect(uri, uri=True, timeout=2, isolation_level=None)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
+            if write:
+                # Deleted text must not stay readable in free pages of the file.
+                db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             with db:
                 version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -392,6 +395,16 @@ class Board:
         if task.status != "done":
             raise ValueError("この作業はまだ完了していません。")
         return self._change(task, "reopen", status="paused", paused_at=self.now())
+
+    def delete(self, task: Task) -> None:
+        """Erase one job and its history. Every other change only adds a revision."""
+        with self._connection(write=True) as db:
+            self._assert_current(self._latest(db, task.id), task)
+            db.execute("DELETE FROM events WHERE task_id=?", (task.id,))
+            linked = db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            for table in ("work_step_links", "work_suggestion_skips", "work_report_choices"):
+                if (table,) in linked:
+                    db.execute(f"DELETE FROM {table} WHERE task_id=?", (task.id,))
 
     def add_check(self, task: Task, label: str) -> Task:
         if task.status == "done":

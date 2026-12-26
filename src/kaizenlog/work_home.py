@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
-from . import work_files, work_sample
+from . import work_files, work_sample, work_unsaved
 from .config import Config, LLMConfig, default_config_path
 from .work_drafts import CURRENT, make_drafts, snapshot
 from .work_forms import DRAFT_NAMES, CheckEditor, DraftEditor, StepPicker
@@ -36,6 +36,7 @@ from .work_ui import (
     lock_editor,
     scroll_under_pointer,
 )
+from .work_unsaved import Unsaved
 from .workspace import VERDICTS, Board, Task, setup_local
 
 _PAGE_SIZE = 12
@@ -103,6 +104,9 @@ class WorkHome:
         self._detach = None
         self._check_notes: dict[str, str] = {}
         self._pause_notes: dict[str, str] = {}
+        self._kept = Unsaved()
+        self._keep_timer = None
+        self._listed = False
         self._load_id = ""
         self._pending = None
         self._details_visible = False
@@ -124,14 +128,16 @@ class WorkHome:
         root.bind("<Alt-p>", lambda _: self._focus_input("pause_entry"), add="+")
         root.bind("<Alt-r>", self._resume_shortcut, add="+")
         root.bind("<FocusIn>", self._refocus, add="+")
+        root.bind("<KeyRelease>", self._keep_soon, add="+")
         self._page("KaizenLog")
         self.feedback("保存先を確認しています…")
 
     def _on_destroy(self, event):
         if event.widget is self.root:
             self._stop_drop()
-            if self._pending is not None:
-                self.root.after_cancel(self._pending)
+            for timer in (self._pending, self._keep_timer):
+                if timer is not None:
+                    self.root.after_cancel(timer)
             if self.sample:
                 temp = self.sample
                 if self._worker and not self._worker.done():
@@ -160,6 +166,93 @@ class WorkHome:
         if self.board:
             self.refresh_button = button(bottom, "再読み込み  F5", self._reload, kind="quiet", pady=2)
             self.refresh_button.pack(side="right")
+            self.undo_button = button(bottom, "登録を元に戻す", self._undo_create, kind="outline", pady=2)
+        self._created: tuple[Task, str] | None = None
+
+    def _offer_undo(self, created: tuple[Task, str] | None):
+        self._created = created
+        if created:
+            self.undo_button.pack(side="right", padx=8)
+        else:
+            self.undo_button.pack_forget()
+
+    def _undo_create(self):
+        if self._wait_for_read(self._undo_create) or not self._created:
+            return
+        task, text = self._created
+        board = self.board
+
+        def undone(_):
+            if not self.memo.get():
+                self.memo.insert(0, text)
+            self.memo.focus_set()
+            self._forget(task, "登録を取り消しました。")
+
+        self._run(lambda: board.delete(task), undone, waiting="登録を取り消しています…")
+
+    def _forget(self, task: Task, message: str):
+        """Drop an erased job's typed text too, before the next read can hold on to it."""
+        self._offer_undo(None)
+        self._pause_notes.pop(task.id, None)
+        self._check_notes.pop(task.id, None)
+        if self._load_id == task.id:
+            self._load_id = ""
+        self._keep_typed()
+        self.refresh("", message)
+
+    def _typed(self) -> Unsaved:
+        """Text still on screen or held for another job, for jobs that can use it."""
+        fields = {}
+        for name, notes in (("pause_entry", self._pause_notes), ("check_entry", self._check_notes)):
+            widget = getattr(self, name, None)
+            if widget is not None and widget.winfo_exists():
+                notes = {**notes, self._load_id: widget.get()}
+            fields[name] = notes
+        # Until the first read finishes, no job can be ruled out as deleted or done.
+        known = {t.id for t in self.tasks if t.status != "done"} if self._listed else None
+        usable = [
+            {key: text for key, text in notes.items() if text.strip() and (known is None or key in known)}
+            for notes in fields.values()
+        ]
+        memo = self.memo.get()
+        return Unsaved(memo if memo.strip() else "", *usable)
+
+    def _keep_soon(self, _event=None):
+        if self.board and not self.sample:
+            if self._keep_timer is not None:
+                self.root.after_cancel(self._keep_timer)
+            self._keep_timer = self.root.after(800, self._keep_typed)
+
+    def _keep_typed(self) -> str:
+        """Return the reason if the text could not be kept."""
+        if self._keep_timer is not None:
+            self.root.after_cancel(self._keep_timer)
+            self._keep_timer = None
+        if not self.board or self.sample:
+            return ""
+        typed = self._typed()
+        if not typed and not self._kept:
+            return ""
+        # Another window may have replaced the file. Restore this window's text,
+        # but clear only what this window put there.
+        stored = work_unsaved.load(self.board)
+        if stored != typed and (typed or stored == self._kept):
+            try:
+                work_unsaved.save(self.board, typed)
+            except (OSError, ValueError) as exc:
+                return _error(exc)
+        self._kept = typed
+        return ""
+
+    def confirm_close(self) -> bool:
+        reason = self._keep_typed()
+        return not (reason and self._typed()) or messagebox.askyesno(
+            "書きかけを残せません",
+            f"{reason}\n\n入力中の文を破棄して閉じますか？",
+            default="no",
+            icon="warning",
+            parent=self.root,
+        )
 
     def feedback(self, text: str, *, error: bool = False):
         self._status_error = error
@@ -460,6 +553,10 @@ class WorkHome:
         self._filter = ""
         self.selected = None
         self.tasks = ()
+        self._listed = False
+        self._kept = Unsaved() if self.sample else work_unsaved.load(self.board)
+        self._pause_notes = dict(self._kept.next_steps)
+        self._check_notes = dict(self._kept.checks)
         self._read_failed = False
         self._reload_pending = False
         self._details_visible = False
@@ -561,7 +658,8 @@ class WorkHome:
         self._compact = None
         self.content.bind("<Configure>", self._fit_home)
         self._fit_home()
-        self.refresh()
+        self.memo.insert(0, self._kept.memo)
+        self.refresh(message="前回の書きかけを戻しました。" if self._kept else "")
         self.memo.focus_set()
 
     def _fit_home(self, event=None):
@@ -647,6 +745,8 @@ class WorkHome:
                 self.memo.delete(0, "end")
             self.completed = False
             self._reset_search()
+            self._keep_typed()
+            self._offer_undo((task, text))
             self.refresh(task.id, "新しい作業を保存しました。「再開する」か Alt + R で続きに戻れます。")
 
         def failed(reason):
@@ -743,6 +843,7 @@ class WorkHome:
                     notes[self._load_id] = widget.get()
             self.view, group, self.selected, self.step_options, self.suggestion_count = data
             self.tasks = self.view.tasks
+            self._listed = True
             self._show_hint()
             self._show_counts()
             self._show_filters()
@@ -930,10 +1031,12 @@ class WorkHome:
         restore = lock_editor(win) if win else None
 
         def saved(task):
+            self._offer_undo(None)
             if win and win.winfo_exists():
                 win.destroy()
             if on_saved:
                 on_saved()
+            self._keep_typed()
             self.completed = task.status == "done"
             if not _matches(task, self._query) or (
                 self._filter and (self._filter == "file" or not self.view.matches_filter(task, self._filter))
@@ -1332,6 +1435,31 @@ class WorkHome:
             "対象を保存しました。新しい版では項目を改めて確認してください。",
         )
 
+    def delete(self, task: Task, win):
+        if self.busy or not messagebox.askyesno(
+            "作業を削除",
+            f"「{_short(task.title, 40)}」と、この作業の確認結果・履歴をすべて削除しますか？\n"
+            "元に戻せません。残しておくなら「作業を完了」を使ってください。\n\n"
+            "対象のファイル、日誌に反映した文、「次回に残す」で登録した候補は消えません。",
+            default="no",
+            icon="warning",
+            parent=win,
+        ):
+            return
+        board = self.board
+        restore = lock_editor(win)
+
+        def deleted(_):
+            win.destroy()
+            self._forget(task, "作業と履歴を削除しました。")
+
+        def failed(reason):
+            restore()
+            self.feedback("削除できませんでした。 " + reason, error=True)
+            messagebox.showerror("削除できませんでした", reason, parent=win)
+
+        self._run(lambda: board.delete(task), deleted, failure=failed, waiting="削除しています…")
+
     def edit(self, task: Task):
         if self._wait_for_read(lambda: self.edit(task)):
             return
@@ -1376,6 +1504,8 @@ class WorkHome:
             values = {name: field.get() for name, field in self.fields.items()}
             self.change(lambda: self.board.edit(task, **values), "作業の内容を保存しました。", win=win)
 
+        self.delete_button = button(form, "この作業を削除…", lambda: self.delete(task, win), kind="quiet")
+        self.delete_button.grid(row=7, column=0, sticky="w", pady=(10, 0))
         self.dialog_save = button(form, "変更を保存", save, kind="primary")
         self.dialog_save.grid(row=7, column=1, sticky="e", pady=(10, 0))
         win.bind("<Return>", lambda e: save())
