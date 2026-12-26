@@ -19,7 +19,7 @@ from queue import Empty, Queue
 from threading import Event
 from types import SimpleNamespace
 import sys
-from typing import Callable, Protocol, Sequence, cast
+from typing import Callable, Literal, Protocol, Sequence, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -126,6 +126,8 @@ class HomeServicePort(Protocol):
         expected_action_digest: str,
     ) -> KznCompletionResult: ...
 
+    def load_correction_targets(self, cfg: Config, day: date) -> tuple[object, ...]: ...
+
 
 class JournalServicePort(Protocol):
     def sample_journal(self, day: date | None = None) -> SampleJournal: ...
@@ -198,6 +200,10 @@ class HomeViewPort(Protocol):
 
     def show_correction_targets(self, targets: object) -> None: ...
 
+    def show_correction_targets_error(self, message: str) -> None: ...
+
+    def show_correction_targets_cancelled(self, operation: str) -> None: ...
+
 
 class HomeController:
     """Coordinate Home operations while keeping Tk calls on the main thread."""
@@ -261,7 +267,7 @@ class HomeController:
             if result.generation != self._generation:
                 continue
             if result.error is not None:
-                self.view.show_error(result.error)
+                self._show_operation_error(result.operation, result.error)
             elif result.payload is not None:
                 self._handle_result(result)
             self.view.show_result(result)
@@ -273,19 +279,34 @@ class HomeController:
                 and self.on_setup_saved is not None
             ):
                 self.on_setup_saved(cast(SetupSaveResult, result.payload))
-            if self._needs_snapshot_refresh(result) and self._day is not None and self.cfg is not None and self.service is not None:
-                self._busy = False
-                self._operation = None
-                self._cancel_event = None
-                self.view.set_buttons_enabled(True)
-                day = self._day
+            snapshot_refresh_day = self._day if self._needs_snapshot_refresh(result) else None
+            correction_day = self._correction_day_after(result)
+            self._busy = False
+            self._operation = None
+            self._cancel_event = None
+            self.view.set_buttons_enabled(True)
+            if snapshot_refresh_day is not None and self.cfg is not None and self.service is not None:
+                day = snapshot_refresh_day
                 self._submit("post_save_refresh", lambda: self.service.load_home_snapshot(self.cfg, day))
-            else:
-                self._busy = False
-                self._operation = None
-                self._cancel_event = None
-                self.view.set_buttons_enabled(True)
+            elif correction_day is not None:
+                self.show_correction_targets(correction_day)
         self._schedule_pump()
+
+    def _show_operation_error(self, operation: str, message: str) -> None:
+        show_target_error = getattr(self.view, "show_correction_targets_error", None)
+        if operation == "correction_targets" and show_target_error is not None:
+            show_target_error(message)
+        else:
+            self.view.show_error(message)
+
+    def _correction_day_after(self, result: ControllerResult) -> date | None:
+        if result.error is not None or result.payload is None:
+            return None
+        if isinstance(result.payload, HomeSnapshot):
+            return result.payload.day
+        if result.operation == "aw_refresh" and isinstance(result.payload, LiveMeasurementSnapshot):
+            return self._day
+        return None
 
     def _needs_snapshot_refresh(self, result: ControllerResult) -> bool:
         if result.error is not None or result.payload is None:
@@ -379,7 +400,7 @@ class HomeController:
             self._operation = None
             self._cancel_event = None
             self.view.set_buttons_enabled(True)
-            self.view.show_error(f"{type(exc).__name__}: {exc}")
+            self._show_operation_error(operation, f"{type(exc).__name__}: {exc}")
 
     def load(self, day: date) -> None:
         if not self._require_ready():
@@ -397,14 +418,18 @@ class HomeController:
         self._submit("aw_refresh", lambda: self.service.refresh_aw_snapshot(self.cfg, target), replace_pending=True)
 
     def cancel_refresh(self) -> None:
-        if self._operation not in {"load", "aw_refresh"}:
+        if self._operation not in {"load", "aw_refresh", "post_save_refresh", "correction_targets"}:
             return
+        cancelled_operation = self._operation
         self._generation += 1
         if self._cancel_event is not None:
             self._cancel_event.set()
         self._busy = False
         self._operation = None
         self._cancel_event = None
+        show_cancelled = getattr(self.view, "show_correction_targets_cancelled", None)
+        if show_cancelled is not None:
+            show_cancelled(cancelled_operation)
         self.view.set_buttons_enabled(True)
 
     def submit_human(self, operation: HumanOperation, *, expected_revision: int) -> None:
@@ -507,7 +532,7 @@ class HomeController:
         assert self.cfg is not None and self.service is not None
         loader = getattr(self.service, "load_correction_targets", None)
         if loader is None:
-            self.view.show_error("分類訂正の対象サービスはまだ接続されていません。")
+            self._show_operation_error("correction_targets", "分類訂正の対象サービスはまだ接続されていません。")
             return
         self._submit("correction_targets", lambda: loader(self.cfg, day))
 
@@ -701,6 +726,17 @@ class HomeController:
         self.root.destroy()
 
 
+CorrectionState = Literal["idle", "loading", "ready", "empty", "error", "cancelled"]
+
+_CORRECTION_UNAVAILABLE: dict[CorrectionState, str] = {
+    "idle": "訂正対象がまだ読み込まれていません。対象日を再表示してください。",
+    "loading": "訂正対象を読み込み中です。完了後に選択してください。",
+    "empty": "訂正できる対象がありません。",
+    "error": "訂正対象を取得できませんでした。対象日を再表示してください。",
+    "cancelled": "訂正対象の読み込みは取り消されました。対象日を再表示してください。",
+}
+
+
 class HomeView:
     """Small standard ttk view with callback methods usable in headless tests."""
 
@@ -741,6 +777,7 @@ class HomeView:
         self._snapshot: HomeSnapshot | None = None
         self._candidate_by_label: dict[str, object] = {}
         self._correction_by_label: dict[str, object] = {}
+        self._correction_state: CorrectionState = "idle"
         self._journal_preview: JournalPreview | None = None
         self._report_preview: ReportPreview | None = None
         self._setup_preview: SetupPreview | None = None
@@ -1127,6 +1164,8 @@ class HomeView:
             self.controller.load(day)
 
     def on_close(self) -> None:
+        if self.workspace is not None and not self.workspace.confirm_close():
+            return
         if self.controller is not None:
             self.controller.close()
 
@@ -1313,7 +1352,13 @@ class HomeView:
         selected = self._correction_by_label.get(label)
         category = self._entry_value(self.category_entry)
         project = self._entry_value(self.project_entry)
-        if target is None or selected is None:
+        if target is None:
+            return
+        unavailable = _CORRECTION_UNAVAILABLE.get(self._correction_state)
+        if unavailable is not None:
+            self.show_error(unavailable)
+            return
+        if selected is None:
             self.show_error("訂正対象を選択してください。")
             return
         if not category and not project:
@@ -1516,7 +1561,7 @@ class HomeView:
             candidate_labels.append(label)
         if hasattr(self, "candidate_combo"):
             self.candidate_combo.configure(values=tuple(candidate_labels))
-        self._correction_by_label = {}
+        self._clear_correction_targets("idle")
         if hasattr(self, "cancel_combo"):
             active_ids = []
             for record in getattr(snapshot.human, "history", ()):
@@ -1551,6 +1596,8 @@ class HomeView:
 
     def show_pending(self, operation: str) -> None:
         self._pending = operation
+        if operation in {"load", "aw_refresh", "post_save_refresh", "correction_targets"}:
+            self._clear_correction_targets("loading")
         if hasattr(self, "status_label"):
             self.status_label.configure(text=f"状態: {operation} を実行中")
 
@@ -1576,7 +1623,7 @@ class HomeView:
             self._report_preview = result.payload
         elif result.operation == "setup_preview" and isinstance(result.payload, SetupPreview):
             self._setup_preview = result.payload
-        if result.error:
+        if result.error and result.operation != "correction_targets":
             self.show_error(result.error)
         elif result.payload is not None:
             status = getattr(result.payload, "status", None)
@@ -1729,6 +1776,8 @@ class HomeView:
                     button.configure(state="normal" if enabled and self._resume_items else "disabled")
                 elif button is getattr(self, "_complete_button", None):
                     button.configure(state="normal" if enabled and self._completion_visible else "disabled")
+                elif button is getattr(self, "_correction_button", None):
+                    button.configure(state="normal" if enabled and self._correction_state == "ready" else "disabled")
                 else:
                     button.configure(state=state)
             except Exception:
@@ -1758,13 +1807,51 @@ class HomeView:
     def show_correction_targets(self, targets: object) -> None:
         rows = []
         self._correction_by_label = {}
+        label_counts: dict[str, int] = {}
         for target in targets:
-            label = f"{getattr(target, 'display_label', '対象')}（{getattr(target, 'privacy', 'unknown')}）"
+            privacy = str(getattr(target, "privacy", "unknown"))
+            display_label = str(getattr(target, "display_label", "対象"))
+            if privacy == "private":
+                app = str(getattr(target, "app", "")).strip()
+                display_label = f"{app} / （非表示）" if app else "（非表示）"
+            base_label = f"{display_label}（{privacy}）"
+            label_counts[base_label] = label_counts.get(base_label, 0) + 1
+            count = label_counts[base_label]
+            label = base_label if count == 1 else f"{base_label} [{count}]"
             rows.append(label)
             self._correction_by_label[label] = target
         if hasattr(self, "correction_combo"):
+            self.correction_combo.set("")
             self.correction_combo.configure(values=tuple(rows))
+        self._correction_state = "ready" if rows else "empty"
+        if hasattr(self, "_correction_button"):
+            self.set_buttons_enabled(self._buttons_enabled)
+        if hasattr(self, "status_label"):
+            self.status_label.configure(
+                text=f"状態: 分類訂正の対象 {len(rows)}件" if rows else "状態: 分類訂正の対象なし"
+            )
         self._set_text(self._text + "\n\n分類訂正の対象:\n" + ("\n".join(rows) or "対象なし"))
+
+    def show_correction_targets_error(self, _message: str) -> None:
+        self._clear_correction_targets("error")
+        if hasattr(self, "status_label"):
+            self.status_label.configure(text="状態: 分類訂正の対象取得に失敗")
+        self.show_error(_CORRECTION_UNAVAILABLE["error"])
+
+    def show_correction_targets_cancelled(self, _operation: str) -> None:
+        self._clear_correction_targets("cancelled")
+        if hasattr(self, "status_label"):
+            self.status_label.configure(text="状態: 分類訂正の対象読み込みを取消")
+        self._set_text(self._text + "\n\n分類訂正の対象読み込みは取り消されました。")
+
+    def _clear_correction_targets(self, state: CorrectionState) -> None:
+        self._correction_state = state
+        self._correction_by_label = {}
+        if hasattr(self, "correction_combo"):
+            self.correction_combo.set("")
+            self.correction_combo.configure(values=())
+        if hasattr(self, "_correction_button"):
+            self._correction_button.configure(state="disabled")
 
 
 def _parse_cli_day(value: str) -> date:

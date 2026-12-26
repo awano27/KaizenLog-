@@ -239,6 +239,8 @@ class FakeView:
         self.free_text_completion_button_enabled = False
         self.messages: list[str] = []
         self.targets = []
+        self.target_errors: list[str] = []
+        self.target_cancellations: list[str] = []
         self.worker_direct_calls: list[str] = []
 
     def show_snapshot(self, snapshot: HomeSnapshot) -> None:
@@ -274,6 +276,12 @@ class FakeView:
     def show_correction_targets(self, targets: object) -> None:
         self.targets.append(targets)
 
+    def show_correction_targets_error(self, message: str) -> None:
+        self.target_errors.append(message)
+
+    def show_correction_targets_cancelled(self, operation: str) -> None:
+        self.target_cancellations.append(operation)
+
 
 class FakeService:
     def __init__(self) -> None:
@@ -284,6 +292,9 @@ class FakeService:
         self.completions: list[tuple[str, date, int, str]] = []
         self.refresh_value: object = _snapshot()
         self.human_result: object | None = None
+        self.correction_targets: dict[date, tuple[object, ...]] = {}
+        self.correction_days: list[date] = []
+        self.correction_error: Exception | None = None
 
     def load_home_snapshot(self, cfg: Config, day: date) -> HomeSnapshot:
         self.loaded.append((cfg, day))
@@ -308,7 +319,10 @@ class FakeService:
         return KznCompletionResult("saved", action_id, day, expected_revision, "done", "synced", None)
 
     def load_correction_targets(self, cfg: Config, day: date) -> tuple[object, ...]:
-        return ()
+        self.correction_days.append(day)
+        if self.correction_error is not None:
+            raise self.correction_error
+        return self.correction_targets.get(day, ())
 
 
 class FakeJournal:
@@ -374,11 +388,14 @@ def test_initial_load_is_read_only_and_does_not_refresh_or_write(tmp_path: Path)
     controller.load(DAY)
     executor.run_next()
     scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
 
     assert service.loaded == [(service.loaded[0][0], DAY)]
     assert service.refreshed == []
     assert view.snapshots[-1].day == DAY
-    assert view.pending == ["load"]
+    assert service.correction_days == [DAY]
+    assert view.pending == ["load", "correction_targets"]
 
 
 def test_activated_controller_rejects_setup_preview_and_save_without_queueing(tmp_path: Path) -> None:
@@ -605,6 +622,8 @@ def test_successful_human_save_refreshes_current_snapshot_before_next_write(tmp_
     controller.load(DAY)
     executor.run_next()
     scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
     operation = HumanOperation("op-1", DAY, "outcome", {"text": "成果"}, None, None)
     controller.submit_human(operation, expected_revision=3)
     executor.run_next()
@@ -615,12 +634,17 @@ def test_successful_human_save_refreshes_current_snapshot_before_next_write(tmp_
     executor.run_next()
     scheduler.run_once()
     assert view.snapshots[-1].day == DAY
+    assert view.enabled[-1] is False
+    executor.run_next()
+    scheduler.run_once()
     assert view.enabled[-1] is True
 
 
 def test_kzn_completion_requires_id_and_digest_confirmation(tmp_path: Path) -> None:
     controller, service, view, executor, scheduler, queue = _controller(tmp_path)
     controller.load(DAY)
+    executor.run_next()
+    scheduler.run_once()
     executor.run_next()
     scheduler.run_once()
     controller.complete_kzn("KZN-20261015-001", DAY, expected_revision=3, expected_action_digest="digest")
@@ -646,13 +670,108 @@ def test_kzn_completion_does_not_submit_for_free_text_or_missing_candidate(tmp_p
     assert executor.jobs == []
 
 
-def test_correction_targets_are_loaded_on_executor_and_shown_by_pump(tmp_path: Path) -> None:
+def test_normal_load_chains_correction_targets_before_reenabling_controls(tmp_path: Path) -> None:
     controller, service, view, executor, scheduler, queue = _controller(tmp_path)
-    controller.show_correction_targets(DAY)
+    target = SimpleNamespace(stable_key="a" * 64, display_label="Code / main.py", privacy="public")
+    service.correction_targets[DAY] = (target,)
+
+    controller.load(DAY)
     assert view.targets == []
     executor.run_next()
     scheduler.run_once()
-    assert view.targets == [()]
+
+    assert view.snapshots[-1].day == DAY
+    assert view.pending[-1] == "correction_targets"
+    assert view.enabled[-1] is False
+    assert view.targets == []
+
+    executor.run_next()
+    scheduler.run_once()
+
+    assert service.correction_days == [DAY]
+    assert view.targets == [(target,)]
+    assert view.enabled[-1] is True
+
+
+def test_date_change_cancel_and_close_drop_late_correction_targets(tmp_path: Path) -> None:
+    controller, service, view, executor, scheduler, queue = _controller(tmp_path)
+    other_day = date(2026, 10, 16)
+    service.correction_targets[DAY] = (SimpleNamespace(stable_key="a" * 64),)
+    service.correction_targets[other_day] = (SimpleNamespace(stable_key="b" * 64),)
+
+    controller.load(DAY)
+    executor.run_next()
+    scheduler.run_once()
+    late_first_day = executor.jobs.pop(0)
+
+    controller.load(other_day)
+    executor.run_next()
+    scheduler.run_once()
+    current_day = executor.jobs.pop(0)
+    late_first_day()
+    current_day()
+    scheduler.run_once()
+
+    assert service.correction_days == [other_day]
+    assert [target.stable_key for target in view.targets[-1]] == ["b" * 64]
+
+    controller.load(DAY)
+    executor.run_next()
+    scheduler.run_once()
+    cancelled = executor.jobs.pop(0)
+    controller.cancel_refresh()
+    cancelled()
+    scheduler.run_once()
+    assert len(view.targets) == 1
+    assert view.target_cancellations == ["correction_targets"]
+
+    controller.load(DAY)
+    executor.run_next()
+    scheduler.run_once()
+    closed = executor.jobs.pop(0)
+    controller.close()
+    closed()
+    assert len(view.targets) == 1
+    assert scheduler.cancelled
+
+
+def test_refresh_reloads_correction_targets_for_current_day(tmp_path: Path) -> None:
+    controller, service, view, executor, scheduler, queue = _controller(tmp_path)
+    first = SimpleNamespace(stable_key="a" * 64)
+    updated = SimpleNamespace(stable_key="b" * 64)
+    service.correction_targets[DAY] = (first,)
+
+    controller.load(DAY)
+    executor.run_next()
+    scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
+
+    service.correction_targets[DAY] = (updated,)
+    service.refresh_value = LiveMeasurementSnapshot(
+        {"active_minutes": 10}, "observed", None, "activitywatch", None
+    )
+    controller.request_refresh(DAY)
+    executor.run_next()
+    scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
+
+    assert service.correction_days == [DAY, DAY]
+    assert [target.stable_key for target in view.targets[-1]] == ["b" * 64]
+
+
+def test_correction_target_failure_is_not_reported_as_an_empty_result(tmp_path: Path) -> None:
+    controller, service, view, executor, scheduler, queue = _controller(tmp_path)
+    service.correction_error = home_gui.home_service.CorrectionTargetsError("fixture failure")
+    controller.load(DAY)
+    executor.run_next()
+    scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
+
+    assert view.targets == []
+    assert view.target_errors == ["CorrectionTargetsError: fixture failure"]
 
 
 def test_journal_actions_delegate_typed_objects_without_cli_or_stdout(tmp_path: Path) -> None:

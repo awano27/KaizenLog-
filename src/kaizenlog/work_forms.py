@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
@@ -11,6 +12,7 @@ from .privacy import PrivacyError
 from .work_drafts import Drafts, _cleaner, check_sources, masking_reason, shared_lines
 from .work_journal import EntryPreview, preview_entry, save_entry
 from .work_journal_ui import JournalReview
+from .work_report import remember, revise
 from .work_steps import use_steps
 from .work_ui import (
     ALERT,
@@ -73,6 +75,7 @@ class CheckEditor:
         self._last_state = check.state
         self._results = {check.state: check.result}
         self._old_observation = ""
+        self._offered = ""
         self.radios = {}
         label(form, "本人の判定", bold=True).grid(row=2, column=0, sticky="w")
         choices = frame(form, BASE, padx=4, pady=4)
@@ -117,7 +120,7 @@ class CheckEditor:
             form,
             text="日報とAIへの追加依頼に共有文を使う",
             variable=self.share,
-            command=self._show_fields,
+            command=self._share_changed,
             font=(FONT, 10, "bold"),
             bg=PAPER,
             activebackground=PAPER,
@@ -187,9 +190,26 @@ class CheckEditor:
             if self.win.winfo_rooty() > bottom:
                 self.win.geometry(f"+{max(0, self.win.winfo_x())}+{max(0, bottom)}")
 
+    def _share_changed(self):
+        """Offer the item's own name as wording. It is editable and previewed before saving."""
+        if self.share.get() and not self.result.get().strip():
+            confirmed = self.state.get() == "confirmed"
+            self._offered = f"「{self.check.label}」を確認" if confirmed else self.check.label
+            self._values["result"].set(self._offered)
+            self.result.selection_range(0, "end")
+        elif not self.share.get():
+            self._withdraw_offer()
+        self._show_fields()
+
+    def _withdraw_offer(self):
+        if self._offered and self.result.get() == self._offered:
+            self._values["result"].set("")
+        self._offered = ""
+
     def _state_changed(self):
         state = self.state.get()
         if state != self._last_state:
+            self._withdraw_offer()
             # Restore an in-progress summary if the user switches back. Never turn
             # an old failure description into a newly shared success by accident.
             self._results[self._last_state] = self.result.get()
@@ -402,7 +422,7 @@ class DraftEditor:
         body = frame(self.win, padx=20, pady=18)
         body.grid(sticky="nsew")
         body.columnconfigure(0, weight=1)
-        body.rowconfigure(2, weight=1)
+        body.rowconfigure(3, weight=1)
         bar = frame(body)
         bar.grid(row=0, column=0, sticky="ew")
         self.tabs = {
@@ -419,14 +439,25 @@ class DraftEditor:
         self.reports = {self.day: drafts.daily, **drafts.previous_days}
         self.day_edits = self.reports.copy()
         self._saved_reports = self.reports.copy()
+        self.picks = {
+            day: {line.key for line in drafts.work.get(day, ()) if line.chosen} for day in self.days
+        }
         self.day_picker = ttk.Combobox(
             context, state="readonly", width=17, font=(FONT, 10),
             values=[f"{day}（今日）" if day == self.day else str(day) for day in self.days],
         )
         self.day_picker.current(0)
         self.day_picker.bind("<<ComboboxSelected>>", self._change_day)
+        self.work = frame(body)
+        self.work.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        self.work.columnconfigure(0, weight=1)
+        label(self.work, "この日に動かした仕事　選んだ行だけ日報に入ります", fg=SOFT).grid(row=0, column=0, sticky="w")
+        self.pick_all = button(self.work, "仕事をすべて選ぶ", self._pick_all, kind="outline", pady=2)
+        self.pick_all.grid(row=0, column=1, sticky="e")
+        self.work_list = frame(self.work, BASE)
+        self.work_boxes: dict[tuple[str, str], tk.Checkbutton] = {}
         paper = frame(body, LINE, padx=1, pady=1)
-        paper.grid(row=2, column=0, sticky="nsew")
+        paper.grid(row=3, column=0, sticky="nsew")
         self.text = tk.Text(
             paper,
             font=(FONT, 12),
@@ -446,9 +477,9 @@ class DraftEditor:
         scroll.pack(side="right", fill="y")
         self.text.pack(fill="both", expand=True)
         self.info = label(body, "", fg=SOFT, wraplength=625)
-        self.info.grid(row=3, column=0, sticky="w", pady=(10, 6))
+        self.info.grid(row=4, column=0, sticky="w", pady=(10, 6))
         actions = frame(body)
-        actions.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        actions.grid(row=5, column=0, sticky="ew", pady=(8, 0))
         self.close_button = button(actions, "閉じる", self.close)
         self.close_button.pack(side="left")
         self.win.protocol("WM_DELETE_WINDOW", self.close)
@@ -505,6 +536,65 @@ class DraftEditor:
         self.active = None
         self.switch("daily")
 
+    def _show_work(self):
+        lines = self.drafts.work.get(self.day, ()) if self.active == "daily" else ()
+        if not lines:
+            self.work.grid_remove()
+            return
+        self.work_list.destroy()
+        # A scrollbar taller than a short list would toggle its own visibility forever.
+        scroller = Scroller(self.work, BASE) if len(lines) > 4 else None
+        self.work_list = scroller or frame(self.work, BASE)
+        rows = scroller.body if scroller else self.work_list
+        self.work_boxes = {}
+        self._ticks = {}
+        for line in lines:
+            text = line.text
+            if line.masked:
+                text = f"{line.source}（{masking_reason(line.source)}を含むため載せられません）"
+            tick = self._ticks[line.key] = tk.BooleanVar(self.win, line.key in self.picks[self.day])
+            box = self.work_boxes[line.key] = tk.Checkbutton(
+                rows,
+                text=text if len(text) <= 46 else text[:45] + "…",
+                variable=tick,
+                command=lambda key=line.key: self._pick(self.picks[self.day] ^ {key}),
+                state="disabled" if line.masked else "normal",
+                font=(FONT, 10),
+                bg=BASE,
+                activebackground=BASE,
+                fg=INK,
+                anchor="w",
+            )
+            box.pack(fill="x", padx=(8 if line.kind == "work" else 30, 8))
+            if scroller:
+                scroller.watch(box)
+        if scroller:
+            scroller.canvas.configure(height=4 * box.winfo_reqheight())
+        self.work_list.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        self.work.grid()
+        self._show_pick_all()
+
+    def _pickable(self) -> set[tuple[str, str]]:
+        return {s.key for s in self.drafts.work[self.day] if s.kind == "work" and not s.masked}
+
+    def _show_pick_all(self):
+        remaining = self._pickable() - self.picks[self.day]
+        self.pick_all.configure(state="normal" if remaining else "disabled")
+
+    def _pick_all(self):
+        self._pick(self.picks[self.day] | self._pickable())
+
+    def _pick(self, keys):
+        before, self.picks[self.day] = self.reports[self.day], set(keys)
+        after = self.reports[self.day] = self.drafts.report(self.day, keys)
+        value = revise(self.value(), before, after)
+        self.text.edit_separator()
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", value)
+        for key, tick in self._ticks.items():
+            tick.set(key in keys)
+        self._show_pick_all()
+
     def switch(self, key):
         if self.active:
             self.edits[self.active] = self.value()
@@ -524,6 +614,7 @@ class DraftEditor:
         self.text.delete("1.0", "end")
         self.text.insert("1.0", self.edits[key])
         self.text.edit_reset()
+        self._show_work()
         self.note_button.pack_forget()
         if key == "daily":
             self.note_button.pack(side="right", padx=10)
@@ -572,6 +663,9 @@ class DraftEditor:
             return
         value, day = self.value(), self.day
         generated = self.reports[day]
+        # A line the user has reworded is already kept as their own text.
+        kept = [s for s in self.drafts.work.get(day, ()) if s.text in value.split("\n")]
+        picks = frozenset(self.picks[day])
 
         def unchanged():
             return self.win.winfo_exists() and self.active == "daily" and self.day == day and self.value() == value
@@ -591,17 +685,24 @@ class DraftEditor:
             def write():
                 with self.board.export_lock():
                     check_sources(self.board, self.drafts)
-                    return save_entry(self.board.cfg, preview, choice=choice)
+                    path = save_entry(self.board.cfg, preview, choice=choice)
+                # The note is written. Failing to remember the ticks must not report otherwise.
+                try:
+                    remember(self.board, day, kept, picks)
+                except (OSError, ValueError, sqlite3.Error):
+                    return path, "　選んだ仕事は記憶できませんでした。次回は選び直してください。"
+                return path, ""
 
             restore = lock_editor(self.win)
 
-            def saved(path):
+            def saved(result):
+                path, caution = result
                 restore()
                 if choice == "keep" and preview.kept != value and unchanged():
                     self.text.delete("1.0", "end")
                     self.text.insert("1.0", preview.kept)
                 self._saved_reports[day] = preview.kept if choice == "keep" else value
-                self.status(f"日誌に反映しました。{path.name}")
+                self.status(f"日誌に反映しました。{path.name}{caution}")
 
             def write_failed(reason):
                 restore()

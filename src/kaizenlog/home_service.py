@@ -138,6 +138,10 @@ class CorrectionTarget:
         return self.start, self.end
 
 
+class CorrectionTargetsError(RuntimeError):
+    """The saved correction source exists but cannot be used safely."""
+
+
 def memory_entry_digest(entry: MemoryEntry) -> str:
     """Digest only the immutable KZN identity and action text."""
     payload = json.dumps(
@@ -625,25 +629,25 @@ def load_correction_targets(cfg: Config, day: date) -> tuple[CorrectionTarget, .
         return ()
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return ()
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise CorrectionTargetsError("訂正対象の保存済み統計を読み込めません。") from exc
     if not isinstance(payload, dict) or payload.get("day") != day.isoformat() or not isinstance(payload.get("blocks"), list):
-        return ()
+        raise CorrectionTargetsError("訂正対象の保存済み統計の形式が不正です。")
     targets: list[CorrectionTarget] = []
     seen: set[str] = set()
     for block in payload["blocks"]:
         if not isinstance(block, Mapping):
-            return ()
+            raise CorrectionTargetsError("訂正対象の保存済み統計の形式が不正です。")
         try:
             start, end = _parse_stats_datetime(block.get("start")), _parse_stats_datetime(block.get("end"))
             app, title = block.get("app"), block.get("title")
             if end <= start or not isinstance(app, str) or not isinstance(title, str) or not app.strip():
-                return ()
+                raise CorrectionTargetsError("訂正対象の保存済み統計の項目が不正です。")
             key = _human_input.stable_target_key(start, end, app, title)
-        except (TypeError, ValueError, UnicodeError):
-            return ()
+        except (TypeError, ValueError, UnicodeError) as exc:
+            raise CorrectionTargetsError("訂正対象の保存済み統計の項目が不正です。") from exc
         if key in seen:
-            return ()
+            raise CorrectionTargetsError("訂正対象のstable keyが重複しています。")
         seen.add(key)
         private = is_private_block(
             block.get("category"), title, app,
@@ -667,7 +671,7 @@ def load_correction_targets(cfg: Config, day: date) -> tuple[CorrectionTarget, .
 
 
 __all__ = [
-    "CorrectionTarget", "HomeSnapshot", "KznCompletionResult", "LiveMeasurementSnapshot",
+    "CorrectionTarget", "CorrectionTargetsError", "HomeSnapshot", "KznCompletionResult", "LiveMeasurementSnapshot",
     "NextActionView", "RecoverySnapshot", "SavedDaySnapshot", "HumanSaveResult", "ProjectionResult",
     "HumanOperation", "HumanDay", "KznNoteSyncResult", "apply_human_operation",
     "complete_kzn_action",

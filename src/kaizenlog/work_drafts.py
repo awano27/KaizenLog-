@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import work_files
 from .privacy import make_redactor
+from .work_report import NOTHING, Key, WorkLine, compose, work_lines
 from .work_steps import Step, previous_steps
 from .workspace import VERDICTS, Board, Check, Conflict, Task
 
@@ -118,6 +119,11 @@ class Drafts:
     handoff: str
     history: str
     previous_days: dict[date, str]
+    checks: dict[date, str]
+    work: dict[date, tuple[WorkLine, ...]]
+
+    def report(self, day: date, keys: Iterable[Key]) -> str:
+        return compose(self.work.get(day, ()), keys, self.checks.get(day, ""))
 
 
 def check_sources(board: Board, drafts: Drafts) -> None:
@@ -195,11 +201,7 @@ def _daily_lines(checks: Iterable[Check], clean: Callable[[str], str]) -> str:
         lines.append(f"確認済み {hidden['confirmed']}件。")
     if hidden["investigate"]:
         lines.append(f"要調査 {hidden['investigate']}件。")
-    return "\n".join(lines) or "確認結果はありません。"
-
-
-def _daily(view: Snapshot, clean) -> str:
-    return _daily_lines((c for task in view.tasks for c in view.today(task)), clean)
+    return "\n".join(lines)
 
 
 def _request(view: Snapshot, task: Task, clean) -> str:
@@ -226,7 +228,7 @@ def _request(view: Snapshot, task: Task, clean) -> str:
             _, text = shared_lines(c.state, c.result, c.request, c.share, clean)
             if text:
                 lines.append(text)
-    return "\n".join(lines) or "確認結果はありません。"
+    return "\n".join(lines) or NOTHING
 
 
 def _handoff(view: Snapshot, task: Task, plans: tuple[Step, ...]) -> str:
@@ -303,12 +305,21 @@ def make_drafts(board: Board, task: Task) -> Drafts:
     if task not in view.tasks:
         raise Conflict("作業が変更されました。再読み込みしてください。")
     clean = _cleaner(board)
+    checks = {day: _daily_lines(items, clean) for day, items in board.past_checks(view.day).items()}
+    checks[view.day] = _daily_lines((c for item in view.tasks for c in view.today(item)), clean)
+    work = work_lines(board, view.tasks, clean)
+    reports = {
+        day: compose(work.get(day, ()), (s.key for s in work.get(day, ()) if s.chosen), checks.get(day, ""))
+        for day in checks.keys() | work.keys()
+    }
     return Drafts(
         view,
         task.id,
-        _daily(view, clean),
+        reports.pop(view.day),
         _request(view, task, clean),
         _handoff(view, task, previous_steps(board, task, changed=view.state(task) not in CURRENT)),
         _history(board, view, task),
-        {day: _daily_lines(items, clean) for day, items in board.past_checks(view.day).items()},
+        reports,
+        checks,
+        work,
     )

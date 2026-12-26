@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 
 import kaizenlog.home_gui as home_gui
-from kaizenlog.home_gui import HomeView
+from kaizenlog.home_gui import HomeController, HomeView, ResultQueue
 from kaizenlog.config import Config
-from kaizenlog.human_input import apply_human_operation
+from kaizenlog.home_service import (
+    HomeSnapshot,
+    HumanSaveResult,
+    LiveMeasurementSnapshot,
+    NextActionView,
+    RecoverySnapshot,
+    SavedDaySnapshot,
+)
+from kaizenlog.human_input import HumanDay, apply_human_operation
 
 
 def test_view_action_callbacks_reach_controller_methods_without_internal_dataclass_dump() -> None:
@@ -321,7 +331,7 @@ def test_human_and_setup_draft_controls_use_typed_controller_and_real_validator(
 
     target = SimpleNamespace(stable_key="target-1", display_label="Code", privacy="public")
     label = "Code（public）"
-    view._correction_by_label[label] = target
+    view.show_correction_targets((target,))
     view.correction_combo.value = label
     view.category_entry.value = "開発"
     view.project_entry.value = ""
@@ -490,3 +500,237 @@ def test_completion_button_visibility_follows_authoritative_kzn_candidate(monkey
     view.show_snapshot(snapshot((terminal,)))
     assert view._complete_button.visible is False
     assert view._selected_candidate is None
+
+
+def test_correction_states_explain_why_save_is_unavailable_and_clear_stale_selection(monkeypatch) -> None:
+    fake_ttk = SimpleNamespace(
+        Frame=FakeWidget,
+        Notebook=FakeNotebook,
+        Label=FakeWidget,
+        Entry=FakeWidget,
+        Button=FakeWidget,
+        Combobox=FakeWidget,
+        Checkbutton=FakeWidget,
+        Separator=FakeWidget,
+    )
+    monkeypatch.setattr(home_gui, "ttk", fake_ttk)
+    monkeypatch.setattr(home_gui.tk, "Text", FakeText)
+    view = HomeView(FakeRoot(), controller=FakeController())
+    snapshot = SimpleNamespace(
+        day=date(2026, 10, 15),
+        saved=SimpleNamespace(path=Path("note.md"), status="missing", content=None),
+        stats_status="missing",
+        measurements=SimpleNamespace(status="unknown", source="fixture", observed={}, reason="未更新"),
+        next_actions=(),
+        human=SimpleNamespace(revision=0, history=(), projection_state="none", reason=None),
+        recovery=SimpleNamespace(status="none", source_status=None, message=None),
+    )
+    view.show_snapshot(snapshot)
+
+    view._correction_button.command()
+    assert "まだ読み込まれていません" in view._error
+
+    view.show_pending("correction_targets")
+    view._correction_button.command()
+    assert "読み込み中" in view._error
+    assert view._correction_button.state == "disabled"
+
+    view.show_correction_targets(())
+    assert "対象なし" in view.status_label.kwargs["text"]
+    view._correction_button.command()
+    assert "対象がありません" in view._error
+    assert tuple(view.correction_combo.values) == ()
+
+    view.show_correction_targets_error("fixture failure")
+    assert "取得できませんでした" in view.render_text()
+    assert "fixture failure" not in view.render_text()
+    view._correction_button.command()
+    assert "取得できませんでした" in view._error
+    assert tuple(view.correction_combo.values) == ()
+
+    target = SimpleNamespace(stable_key="a" * 64, display_label="Code / main.py", privacy="public")
+    view.show_correction_targets((target,))
+    view.correction_combo.value = view.correction_combo.values[0]
+    view.show_pending("load")
+    assert tuple(view.correction_combo.values) == ()
+    assert view.correction_combo.value == ""
+    view.show_correction_targets_cancelled("load")
+    view._correction_button.command()
+    assert "取り消されました" in view._error
+    assert view._correction_button.state == "disabled"
+
+
+def test_duplicate_correction_labels_select_exact_target_without_exposing_private_title(monkeypatch) -> None:
+    fake_ttk = SimpleNamespace(
+        Frame=FakeWidget,
+        Notebook=FakeNotebook,
+        Label=FakeWidget,
+        Entry=FakeWidget,
+        Button=FakeWidget,
+        Combobox=FakeWidget,
+        Checkbutton=FakeWidget,
+        Separator=FakeWidget,
+    )
+    monkeypatch.setattr(home_gui, "ttk", fake_ttk)
+    monkeypatch.setattr(home_gui.tk, "Text", FakeText)
+
+    class Controller:
+        def __init__(self) -> None:
+            self.operations = []
+
+        def submit_human(self, operation, *, expected_revision):
+            self.operations.append((operation, expected_revision))
+
+    controller = Controller()
+    view = HomeView(FakeRoot(), controller=controller)
+    view.ask_confirmation = lambda title, message: True
+    snapshot = SimpleNamespace(
+        day=date(2026, 10, 15),
+        saved=SimpleNamespace(path=Path("note.md"), status="missing", content=None),
+        stats_status="missing",
+        measurements=SimpleNamespace(status="unknown", source="fixture", observed={}, reason="未更新"),
+        next_actions=(),
+        human=SimpleNamespace(revision=7, history=(), projection_state="none", reason=None),
+        recovery=SimpleNamespace(status="none", source_status=None, message=None),
+    )
+    view.show_snapshot(snapshot)
+    targets = (
+        SimpleNamespace(stable_key="a" * 64, display_label="Code / main.py", privacy="public"),
+        SimpleNamespace(stable_key="b" * 64, display_label="Code / main.py", privacy="public"),
+        SimpleNamespace(stable_key="c" * 64, app="Code", display_label="Code / secret-client", privacy="private"),
+    )
+
+    view.show_correction_targets(targets)
+
+    labels = tuple(view.correction_combo.values)
+    assert labels == (
+        "Code / main.py（public）",
+        "Code / main.py（public） [2]",
+        "Code / （非表示）（private）",
+    )
+    assert "secret" not in view.render_text().lower()
+    assert "3件" in view.status_label.kwargs["text"]
+    view.correction_combo.value = labels[1]
+    view.category_entry.value = "開発"
+    view._correction_button.command()
+
+    operation, revision = controller.operations[-1]
+    assert operation.target_key == "b" * 64
+    assert revision == 7
+
+
+def test_normal_load_button_reaches_correction_save_and_refreshed_human_revision(tmp_path, monkeypatch) -> None:
+    fake_ttk = SimpleNamespace(
+        Frame=FakeWidget,
+        Notebook=FakeNotebook,
+        Label=FakeWidget,
+        Entry=FakeWidget,
+        Button=FakeWidget,
+        Combobox=FakeWidget,
+        Checkbutton=FakeWidget,
+        Separator=FakeWidget,
+    )
+    monkeypatch.setattr(home_gui, "ttk", fake_ttk)
+    monkeypatch.setattr(home_gui.tk, "Text", FakeText)
+
+    class Scheduler:
+        def __init__(self) -> None:
+            self.callbacks: list[Callable[[], None]] = []
+
+        def after(self, _delay_ms, callback):
+            self.callbacks.append(callback)
+            return callback
+
+        def after_cancel(self, token):
+            self.callbacks = [callback for callback in self.callbacks if callback is not token]
+
+        def run_once(self):
+            self.callbacks.pop(0)()
+
+    class Executor:
+        def __init__(self) -> None:
+            self.jobs: list[Callable[[], object]] = []
+
+        def submit(self, fn):
+            future: Future[object] = Future()
+            self.jobs.append(fn)
+            return future
+
+        def run_next(self):
+            self.jobs.pop(0)()
+
+    target = SimpleNamespace(
+        stable_key="a" * 64,
+        display_label="Code / main.py",
+        privacy="public",
+    )
+
+    class Service:
+        def __init__(self) -> None:
+            self.revision = 0
+            self.operations = []
+
+        def load_home_snapshot(self, _cfg, day):
+            return HomeSnapshot(
+                day=day,
+                config_status="ready",
+                saved=SavedDaySnapshot("missing", None, None, None, "missing"),
+                stats_status="missing",
+                human=HumanDay(day, tmp_path / "human.json", "loaded", self.revision, (), "none", None, None, None),
+                next_actions=(NextActionView("kzn", "KZN-1", "digest", "候補", True, True, "available"),),
+                measurements=LiveMeasurementSnapshot({}, "unknown", None, "fixture", "未更新"),
+                recovery=RecoverySnapshot("none", None, None, None, None),
+            )
+
+        def load_correction_targets(self, _cfg, _day):
+            return (target,)
+
+        def apply_human_operation(self, _cfg, day, operation, *, expected_revision):
+            self.operations.append((operation, expected_revision))
+            self.revision += 1
+            return HumanSaveResult(
+                "saved", day, operation.operation_id, self.revision,
+                tmp_path / "human.json", "pending", None,
+            )
+
+    root = FakeRoot()
+    view = HomeView(root)
+    view.ask_confirmation = lambda _title, _message: True
+    service = Service()
+    scheduler = Scheduler()
+    executor = Executor()
+    controller = HomeController(
+        Config(vault_dir=tmp_path),
+        service=service,
+        journal=object(),
+        view=view,
+        root=root,
+        scheduler=scheduler,
+        executor=executor,
+        queue=ResultQueue(),
+    )
+    view.controller = controller
+
+    view.date_entry.value = "2026-10-15"
+    view._load_button.command()
+    executor.run_next()
+    scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
+
+    assert tuple(view.correction_combo.values) == ("Code / main.py（public）",)
+    view.correction_combo.value = view.correction_combo.values[0]
+    view.category_entry.value = "開発"
+    view._correction_button.command()
+    executor.run_next()
+    scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
+    executor.run_next()
+    scheduler.run_once()
+
+    operation, revision = service.operations[-1]
+    assert operation.target_key == target.stable_key
+    assert revision == 0
+    assert view._snapshot.human.revision == 1
+    assert tuple(view.correction_combo.values) == ("Code / main.py（public）",)

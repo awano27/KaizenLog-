@@ -192,6 +192,7 @@ def test_submitted_form_cannot_discard_changes_while_blocked(desktop, tmp_path, 
     home.correction_buttons[task.checks[0].id].invoke()
     editor = home.editor
     editor.share_box.invoke()
+    editor.result.delete(0, "end")
     editor.result.insert(0, "本人が許可した文")
     editor.save_button.invoke()
     try:

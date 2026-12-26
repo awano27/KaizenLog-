@@ -255,11 +255,13 @@ def test_correction_targets_reject_duplicates_and_keep_source_labels(tmp_path: P
         "app": "Code.exe", "title": "main.py", "category": "開発", "project": "P1",
     }
     path.write_text(json.dumps({"day": DAY.isoformat(), "blocks": [block]}), encoding="utf-8")
+    before = tree_state(tmp_path)
     targets = home_service.load_correction_targets(config, DAY)
     assert len(targets) == 1
     assert targets[0].source_category == "開発"
     assert targets[0].original_project == "P1"
     assert targets[0].privacy is not None
+    assert tree_state(tmp_path) == before
 
 
 def test_correction_targets_reject_duplicate_stable_keys(tmp_path: Path):
@@ -271,7 +273,8 @@ def test_correction_targets_reject_duplicate_stable_keys(tmp_path: Path):
         "app": "Code.exe", "title": "main.py", "category": "開発",
     }
     path.write_text(json.dumps({"day": DAY.isoformat(), "blocks": [block, block]}), encoding="utf-8")
-    assert home_service.load_correction_targets(config, DAY) == ()
+    with pytest.raises(home_service.CorrectionTargetsError, match="重複"):
+        home_service.load_correction_targets(config, DAY)
 
 
 def test_correction_targets_reject_non_positive_interval(tmp_path: Path):
@@ -283,8 +286,21 @@ def test_correction_targets_reject_non_positive_interval(tmp_path: Path):
         "app": "Code.exe", "title": "main.py", "category": "開発",
     }
     path.write_text(json.dumps({"day": DAY.isoformat(), "blocks": [block]}), encoding="utf-8")
-    assert home_service.load_correction_targets(config, DAY) == ()
+    with pytest.raises(home_service.CorrectionTargetsError, match="不正"):
+        home_service.load_correction_targets(config, DAY)
     assert home_service._stats_status(config, DAY, None) == "unavailable"
+
+
+def test_correction_targets_distinguish_missing_file_from_invalid_json(tmp_path: Path):
+    config = cfg(tmp_path)
+    assert home_service.load_correction_targets(config, DAY) == ()
+
+    path = config.stats_path / f"{DAY.isoformat()}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("not-json", encoding="utf-8")
+
+    with pytest.raises(home_service.CorrectionTargetsError, match="読み込めません"):
+        home_service.load_correction_targets(config, DAY)
 
 
 def test_future_aw_interval_has_no_fake_zero(monkeypatch, tmp_path: Path):
