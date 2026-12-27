@@ -2,6 +2,7 @@
 
 import gc
 import sys
+import time
 
 import pytest
 
@@ -21,6 +22,13 @@ def tk_host():
             raise
         pytest.skip(f"Tk display unavailable: {exc}")
     host.withdraw()
+    # Tk reads tclIndex on the first tk_focusNext. If that one read fails, as it can on
+    # Windows CI, Tcl skips it silently and never retries, so Tab breaks for every later test.
+    for _ in range(5):
+        if host.tk.getboolean(host.tk.call("auto_load", "tk_focusNext")):
+            break
+        host.tk.eval("unset -nocomplain ::tcl::auto_oldpath")
+        time.sleep(0.2)
     try:
         yield host
     finally:
