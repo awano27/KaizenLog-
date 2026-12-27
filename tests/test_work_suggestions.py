@@ -311,7 +311,7 @@ def test_ui_examples_editable_registration_and_selected_only(desktop, source):
     settle(home)
     ui = open_picker(home)
     question = TEMPLATES["見積書"][1]
-    assert ui.example_boxes[task.checks[0].label]["state"] == "disabled"
+    assert ui.example_boxes[task.checks[0].label].instate(["disabled"])
     assert ui.apply["state"] == "disabled"
     ui.example_boxes[question].invoke()
     ui.apply.invoke()

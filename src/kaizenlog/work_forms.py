@@ -27,11 +27,14 @@ from .work_ui import (
     Scroller,
     button,
     dialog,
+    dots,
     entry,
     frame,
     label,
     lock_editor,
+    px,
     scroll_under_pointer,
+    toggle,
 )
 from .workspace import VERDICTS, Check, Task
 
@@ -48,19 +51,18 @@ class CheckEditor:
         self.check = check = check or Check("", task.title)
         self.correcting = bool(check.checked_at) and not recheck
         title = "今日、再確認した結果" if recheck else "記録を訂正" if self.correcting else "確認結果を記録"
-        scale = max(1, home.root.winfo_fpixels("1i") / 96)
-        width = min(round(620 * scale), home.root.winfo_screenwidth() - 50)
+        width = min(dots(home.root, 620), home.root.winfo_screenwidth() - dots(home.root, 50))
         self.win = dialog(home.root, title, width)
         self.win.rowconfigure(0, weight=1)
         self.scroll = Scroller(self.win)
         self.scroll.grid(row=0, column=0, sticky="nsew")
         self.scroll.canvas.configure(width=width)
-        form = frame(self.scroll.body, padx=20, pady=12)
+        form = frame(self.scroll.body, padx=px(20), pady=px(12))
         form.pack(fill="x")
         form.columnconfigure(1, weight=1)
-        wrap = width - 68
+        wrap = width - dots(home.root, 68)
         label(form, check.label, bold=True, size=14, wraplength=wrap).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 6)
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, px(6))
         )
         if check.checked_at:
             day = check.checked_at[:10]
@@ -69,7 +71,7 @@ class CheckEditor:
                 if recheck
                 else f"{day} の記録を直します。確認日は変わりません。"
             )
-            label(form, caption, fg=SOFT, wraplength=wrap).grid(row=1, columnspan=2, sticky="w", pady=(0, 8))
+            label(form, caption, fg=SOFT, wraplength=wrap).grid(row=1, columnspan=2, sticky="w", pady=(0, px(8)))
         self.state = tk.StringVar(self.win, check.state)
         self.share = tk.BooleanVar(self.win, check.share and not recheck)
         self._last_state = check.state
@@ -78,21 +80,20 @@ class CheckEditor:
         self._offered = ""
         self.radios = {}
         label(form, "本人の判定", bold=True).grid(row=2, column=0, sticky="w")
-        choices = frame(form, BASE, padx=4, pady=4)
+        choices = frame(form, BASE, padx=px(4), pady=px(4))
         choices.grid(row=2, column=1, sticky="ew")
         for key, name in VERDICTS.items():
-            choice = tk.Radiobutton(
+            choice = toggle(
                 choices,
-                text=name,
+                name,
                 variable=self.state,
                 value=key,
                 state="disabled" if recheck and key == "pending" else "normal",
                 command=self._state_changed,
-                bg=BASE,
-                activebackground=BASE,
                 fg=ALERT if key == "investigate" else INK,
-                font=(FONT, 11, "bold"),
-                padx=6,
+                size=11,
+                bold=True,
+                padding=px(6),
             )
             choice.pack(side="left")
             self.radios[key] = choice
@@ -106,32 +107,24 @@ class CheckEditor:
             (7, "request", "AIに頼みたいこと"),
         ):
             caption = label(form, name)
-            caption.grid(row=row, column=0, sticky="w", padx=(0, 12))
+            caption.grid(row=row, column=0, sticky="w", padx=(0, px(12)))
             initial = "" if recheck and key == "observed" else getattr(check, key)
             value = self._values[key] = tk.StringVar(self.win, initial)
             field = entry(form, width=16, textvariable=value)
-            field.grid(row=row, column=1, sticky="ew", ipady=4, pady=4)
+            field.grid(row=row, column=1, sticky="ew", ipady=px(4), pady=px(4))
             self._fields[key] = (caption, field)
             setattr(self, key, field)
             self.scroll.watch(field)
         # Keep the input column in place when optional sharing fields appear.
-        form.columnconfigure(0, minsize=self._fields["result"][0].winfo_reqwidth() + 12)
-        self.share_box = tk.Checkbutton(
-            form,
-            text="日報とAIへの追加依頼に共有文を使う",
-            variable=self.share,
-            command=self._share_changed,
-            font=(FONT, 10, "bold"),
-            bg=PAPER,
-            activebackground=PAPER,
-            fg=INK,
-            anchor="w",
+        form.columnconfigure(0, minsize=self._fields["result"][0].winfo_reqwidth() + dots(form, 12))
+        self.share_box = toggle(
+            form, "日報とAIへの追加依頼に共有文を使う", variable=self.share, command=self._share_changed, bold=True
         )
-        self.share_box.grid(row=5, column=0, columnspan=2, sticky="w", pady=(5, 2))
+        self.share_box.grid(row=5, column=0, columnspan=2, sticky="w", pady=(px(5), px(2)))
         self.share_box.lift(self.follow_up)  # Tab goes from consent to the newly visible result.
         self.scroll.watch(self.share_box)
         self.explanation = label(form, "", fg=SOFT, wraplength=wrap)
-        self.explanation.grid(row=8, column=0, columnspan=2, sticky="w", pady=(4, 6))
+        self.explanation.grid(row=8, column=0, columnspan=2, sticky="w", pady=(px(4), px(6)))
         self._paper = frame(form, BASE)
         self._paper.grid(row=9, column=0, columnspan=2, sticky="ew")
         self.preview = tk.Text(
@@ -143,8 +136,8 @@ class CheckEditor:
             wrap="char",
             height=4,
             width=30,
-            padx=10,
-            pady=6,
+            padx=px(10),
+            pady=px(6),
             takefocus=True,
         )
         bar = ttk.Scrollbar(self._paper, command=self.preview.yview)
@@ -156,19 +149,19 @@ class CheckEditor:
         self.preview.bind("<Shift-Tab>", lambda _: self.preview.tk_focusPrev().focus_set() or "break")
         self.scroll.watch(self.preview)
         if home.sample and check.id and home.example_id == check.id and check.state == "pending":
-            example = frame(form, MINT, padx=10, pady=5)
-            example.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+            example = frame(form, MINT, padx=px(10), pady=px(5))
+            example.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(px(6), 0))
             label(example, "架空の表示例　00127 → 127", fg=BRAND, bold=True).pack(side="left")
             self.example_button = button(example, "この例を入力", self.fill_example, kind="outline")
             self.example_button.pack(side="right")
             self.scroll.watch(self.example_button)
-        actions = frame(self.win, padx=20, pady=10)
+        actions = frame(self.win, padx=px(20), pady=px(10))
         actions.grid(row=1, column=0, sticky="ew")
         if self.check_id and not recheck:
             button(actions, "項目を外す", self.remove, kind="quiet").pack(side="left")
         self.save_button = button(actions, "結果を保存", self.save, kind="primary")
         self.save_button.pack(side="right")
-        button(actions, "キャンセル", self.win.destroy).pack(side="right", padx=8)
+        button(actions, "キャンセル", self.win.destroy).pack(side="right", padx=px(8))
         self.win.bind("<Control-Return>", lambda e: self.save())
         self.win.bind("<MouseWheel>", scroll_under_pointer, add="+")
         form.bind("<Configure>", self._size_body)
@@ -183,10 +176,10 @@ class CheckEditor:
 
     def _size_body(self, event):
         # Keep actions reachable even with a long question or a large display font.
-        height = min(event.widget.winfo_reqheight(), self.win.winfo_screenheight() - 175)
+        height = min(event.widget.winfo_reqheight(), self.win.winfo_screenheight() - dots(self.win, 175))
         self.scroll.canvas.configure(height=height)
         if self.win.winfo_ismapped():
-            bottom = self.win.winfo_screenheight() - height - 140
+            bottom = self.win.winfo_screenheight() - height - dots(self.win, 140)
             if self.win.winfo_rooty() > bottom:
                 self.win.geometry(f"+{max(0, self.win.winfo_x())}+{max(0, bottom)}")
 
@@ -344,39 +337,39 @@ class StepPicker:
 
     def __init__(self, home: WorkHome, task: Task, *, read_only: bool):
         self.home, self.task = home, task
-        scale = max(1, home.root.winfo_fpixels("1i") / 96)
-        width = min(round(580 * scale), home.root.winfo_screenwidth() - 50)
+        width = min(dots(home.root, 580), home.root.winfo_screenwidth() - dots(home.root, 50))
         self.win = dialog(home.root, "前の版で予定していた手順", width)
         self.win.rowconfigure(1, weight=1)
-        intro = frame(self.win, padx=18, pady=12)
+        intro = frame(self.win, padx=px(18), pady=px(12))
         intro.grid(row=0, sticky="ew")
         label(intro, "前の版で予定していた手順", bold=True, size=14).pack(anchor="w")
         message = (
             "手元の参考用です。ファイルの版を選び直すと、必要な手順だけを選べます。"
             if read_only else "未確認の項目に手順だけを表示します。判定、観測、共有の許可は引き継ぎません。"
         )
-        label(intro, message, fg=SOFT, wraplength=width - 42).pack(anchor="w", pady=(6, 0))
+        label(intro, message, fg=SOFT, wraplength=width - dots(intro, 42)).pack(anchor="w", pady=(px(6), 0))
         self.scroll = Scroller(self.win, BASE)
         self.scroll.grid(row=1, sticky="nsew")
-        self.scroll.canvas.configure(width=width, height=min(round(210 * scale), 320))
+        self.scroll.canvas.configure(width=width, height=dots(self.win, 210))
         self.win.bind("<MouseWheel>", scroll_under_pointer, add="+")
         self.boxes, self.selected = {}, {}
         for step in home.step_options:
-            card = frame(self.scroll.body, padx=12, pady=8)
-            card.pack(fill="x", padx=12, pady=(8, 0))
+            card = frame(self.scroll.body, padx=px(12), pady=px(8))
+            card.pack(fill="x", padx=px(12), pady=(px(8), 0))
             if read_only:
-                label(card, step.label, bold=True, wraplength=width - 84).pack(anchor="w")
+                label(card, step.label, bold=True, wraplength=width - dots(card, 84)).pack(anchor="w")
             else:
                 variable = tk.BooleanVar(self.win, step.selected)
-                toggle = tk.Checkbutton(
-                    card, text=step.label, variable=variable, bg=PAPER, activebackground=PAPER,
-                    fg=INK, font=(FONT, 11, "bold"), wraplength=width - 100, justify="left",
+                box = toggle(
+                    card, step.label, variable=variable, size=11, bold=True,
+                    wraplength=width - dots(card, 100),
                 )
-                self.boxes[step.check_id], self.selected[step.check_id] = toggle, variable
-                toggle.pack(anchor="w")
-                self.scroll.watch(toggle, card)
-            label(card, step.instruction, fg=BRAND, wraplength=width - 95).pack(anchor="w", padx=(20, 0))
-        actions = frame(self.win, padx=18, pady=12)
+                self.boxes[step.check_id], self.selected[step.check_id] = box, variable
+                box.pack(anchor="w")
+                self.scroll.watch(box, card)
+            follow_up = label(card, step.instruction, fg=BRAND, wraplength=width - dots(card, 95))
+            follow_up.pack(anchor="w", padx=(px(20), 0))
+        actions = frame(self.win, padx=px(18), pady=px(12))
         actions.grid(row=2, sticky="ew")
         self.back = button(actions, "戻る", self.win.destroy)
         self.back.pack(side="left")
@@ -417,9 +410,9 @@ DRAFT_NAMES = {
 class DraftEditor:
     def __init__(self, home: WorkHome, task: Task, drafts: Drafts, tab: str):
         self.home, self.board, self.task, self.drafts = home, home.board, task, drafts
-        self.win = dialog(home.root, "下書きを編集", 690)
+        self.win = dialog(home.root, "下書きを編集", dots(home.root, 690))
         self.win.rowconfigure(0, weight=1)
-        body = frame(self.win, padx=20, pady=18)
+        body = frame(self.win, padx=px(20), pady=px(18))
         body.grid(sticky="nsew")
         body.columnconfigure(0, weight=1)
         body.rowconfigure(3, weight=1)
@@ -429,10 +422,10 @@ class DraftEditor:
             key: button(bar, name, lambda k=key: self.switch(k)) for key, name in DRAFT_NAMES.items()
         }
         for item in self.tabs.values():
-            item.pack(side="left", padx=(0, 6))
+            item.pack(side="left", padx=(0, px(6)))
         context = frame(body)
-        context.grid(row=1, column=0, sticky="ew", pady=(14, 8))
-        self.scope = label(context, "", bold=True, wraplength=440)
+        context.grid(row=1, column=0, sticky="ew", pady=(px(14), px(8)))
+        self.scope = label(context, "", bold=True, wraplength=px(440))
         self.scope.pack(side="left", fill="x", expand=True)
         self.day = drafts.source.day
         self.days = [self.day, *sorted(drafts.previous_days, reverse=True)]
@@ -449,13 +442,13 @@ class DraftEditor:
         self.day_picker.current(0)
         self.day_picker.bind("<<ComboboxSelected>>", self._change_day)
         self.work = frame(body)
-        self.work.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        self.work.grid(row=2, column=0, sticky="ew", pady=(0, px(8)))
         self.work.columnconfigure(0, weight=1)
         label(self.work, "この日に動かした仕事　選んだ行だけ日報に入ります", fg=SOFT).grid(row=0, column=0, sticky="w")
-        self.pick_all = button(self.work, "仕事をすべて選ぶ", self._pick_all, kind="outline", pady=2)
+        self.pick_all = button(self.work, "仕事をすべて選ぶ", self._pick_all, kind="outline", pady=px(2))
         self.pick_all.grid(row=0, column=1, sticky="e")
         self.work_list = frame(self.work, BASE)
-        self.work_boxes: dict[tuple[str, str], tk.Checkbutton] = {}
+        self.work_boxes: dict[tuple[str, str], ttk.Checkbutton] = {}
         paper = frame(body, LINE, padx=1, pady=1)
         paper.grid(row=3, column=0, sticky="nsew")
         self.text = tk.Text(
@@ -463,28 +456,28 @@ class DraftEditor:
             font=(FONT, 12),
             fg=INK,
             bg=PAPER,
-            padx=12,
-            pady=12,
+            padx=px(12),
+            pady=px(12),
             wrap="char",
             undo=True,
             height=10,
             width=61,
             relief="flat",
-            spacing3=5,
+            spacing3=px(5),
         )
         scroll = ttk.Scrollbar(paper, command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.text.pack(fill="both", expand=True)
-        self.info = label(body, "", fg=SOFT, wraplength=625)
-        self.info.grid(row=4, column=0, sticky="w", pady=(10, 6))
+        self.info = label(body, "", fg=SOFT, wraplength=px(625))
+        self.info.grid(row=4, column=0, sticky="w", pady=(px(10), px(6)))
         actions = frame(body)
-        actions.grid(row=5, column=0, sticky="ew", pady=(8, 0))
+        actions.grid(row=5, column=0, sticky="ew", pady=(px(8), 0))
         self.close_button = button(actions, "閉じる", self.close)
         self.close_button.pack(side="left")
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.win.bind("<Escape>", self.close)
-        self.copy_button = button(actions, "コピー", self.copy, kind="primary", padx=20)
+        self.copy_button = button(actions, "コピー", self.copy, kind="primary", padx=px(20))
         self.copy_button.pack(side="right")
         self.note_button = button(actions, "日誌に反映…", self.save_note)
         self.review: JournalReview | None = None
@@ -553,24 +546,20 @@ class DraftEditor:
             if line.masked:
                 text = f"{line.source}（{masking_reason(line.source)}を含むため載せられません）"
             tick = self._ticks[line.key] = tk.BooleanVar(self.win, line.key in self.picks[self.day])
-            box = self.work_boxes[line.key] = tk.Checkbutton(
+            box = self.work_boxes[line.key] = toggle(
                 rows,
-                text=text if len(text) <= 46 else text[:45] + "…",
+                text if len(text) <= 46 else text[:45] + "…",
                 variable=tick,
                 command=lambda key=line.key: self._pick(self.picks[self.day] ^ {key}),
                 state="disabled" if line.masked else "normal",
-                font=(FONT, 10),
-                bg=BASE,
-                activebackground=BASE,
-                fg=INK,
-                anchor="w",
+                padding=px(3),
             )
-            box.pack(fill="x", padx=(8 if line.kind == "work" else 30, 8))
+            box.pack(fill="x", padx=(px(8) if line.kind == "work" else px(30), px(8)))
             if scroller:
                 scroller.watch(box)
         if scroller:
             scroller.canvas.configure(height=4 * box.winfo_reqheight())
-        self.work_list.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
+        self.work_list.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(px(5), 0))
         self.work.grid()
         self._show_pick_all()
 
@@ -617,7 +606,7 @@ class DraftEditor:
         self._show_work()
         self.note_button.pack_forget()
         if key == "daily":
-            self.note_button.pack(side="right", padx=10)
+            self.note_button.pack(side="right", padx=px(10))
         privacy = (
             "共有前に内容をご確認ください。ここから外部に送信されることはありません。"
             if key in ("daily", "request")

@@ -198,6 +198,7 @@ def test_submitted_form_cannot_discard_changes_while_blocked(desktop, tmp_path, 
     try:
         assert started.wait(5)
         assert str(editor.share_box["state"]) == "disabled"
+        assert str(editor.radios["confirmed"]["state"]) == "disabled"
         assert str(editor.save_button["state"]) == "disabled"
         editor.share_box.invoke()
         editor.result.insert("end", "追加")

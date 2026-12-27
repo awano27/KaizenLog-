@@ -10,6 +10,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 import argparse
+import ctypes
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -34,6 +35,7 @@ from .human_input import HumanOperation
 from .work_service import WorkResult, finish_operation, resume_operation
 from .work_history import WorkItem
 from .work_home import WorkHome
+from .work_ui import px
 from .journal_service import (
     JournalExecutionResult,
     JournalPreview,
@@ -808,7 +810,7 @@ class HomeView:
         root_widget.rowconfigure(0, weight=1)
         root_widget.protocol("WM_DELETE_WINDOW", self.on_close)
 
-        frame = ttk.Frame(root_widget, padding=10)
+        frame = ttk.Frame(root_widget, padding=px(10))
         self._details = frame
         frame.grid(row=0, column=0, sticky="nsew")
         frame.columnconfigure(1, weight=1)
@@ -830,14 +832,14 @@ class HomeView:
 
         self.path_label = ttk.Label(frame, text="保存先: 未解決")
         self.path_label.grid(row=2, column=0, columnspan=2, sticky="w")
-        self.status_label = ttk.Label(frame, text="状態: 未確認", wraplength=690)
+        self.status_label = ttk.Label(frame, text="状態: 未確認", wraplength=px(690))
         self.status_label.grid(row=3, column=0, columnspan=4, sticky="w")
 
         notebook = ttk.Notebook(frame)
         notebook.grid(row=4, column=0, columnspan=4, sticky="nsew")
-        overview = ttk.Frame(notebook, padding=6)
-        outputs = ttk.Frame(notebook, padding=6)
-        setup = ttk.Frame(notebook, padding=6)
+        overview = ttk.Frame(notebook, padding=px(6))
+        outputs = ttk.Frame(notebook, padding=px(6))
+        setup = ttk.Frame(notebook, padding=px(6))
         self._setup_notebook = notebook
         self._setup_page = setup
         self._build_work_pages(notebook)
@@ -957,9 +959,9 @@ class HomeView:
         )
 
     def _build_work_pages(self, notebook: ttk.Notebook) -> None:
-        self.work_page = ttk.Frame(notebook, padding=14)
-        history = ttk.Frame(notebook, padding=14)
-        review = ttk.Frame(notebook, padding=14)
+        self.work_page = ttk.Frame(notebook, padding=px(14))
+        history = ttk.Frame(notebook, padding=px(14))
+        review = ttk.Frame(notebook, padding=px(14))
         for page, name in ((self.work_page, "今日"), (history, "案件履歴"), (review, "改善")):
             notebook.add(page, text=name)
             page.columnconfigure(1, weight=1)
@@ -967,26 +969,26 @@ class HomeView:
         history.rowconfigure(1, weight=1)
         review.rowconfigure(0, weight=1)
         page = self.work_page
-        ttk.Label(page, text="前回の続き").grid(row=0, column=0, sticky="w", padx=6)
+        ttk.Label(page, text="前回の続き").grid(row=0, column=0, sticky="w", padx=px(6))
         self.resume_combo = ttk.Combobox(page, state="readonly", width=48)
-        self.resume_combo.grid(row=0, column=1, sticky="ew", padx=6)
+        self.resume_combo.grid(row=0, column=1, sticky="ew", padx=px(6))
         self.resume_button = ttk.Button(page, text="ここから再開", command=self._resume_work)
         self.resume_button.grid(row=0, column=2, sticky="e")
         self.work_text = self._reader(page, 1)
         for row, title in enumerate(("案件名（任意）", "今日の成果", "次の一手"), 2):
-            ttk.Label(page, text=title).grid(row=row, column=0, sticky="w", padx=6)
+            ttk.Label(page, text=title).grid(row=row, column=0, sticky="w", padx=px(6))
         self.work_project = ttk.Combobox(page, width=40)
         self.work_outcome = ttk.Entry(page)
         self.work_next = ttk.Entry(page)
         for row, widget in enumerate((self.work_project, self.work_outcome, self.work_next), 2):
-            widget.grid(row=row, column=1, columnspan=2, sticky="ew", padx=6, pady=4)
+            widget.grid(row=row, column=1, columnspan=2, sticky="ew", padx=px(6), pady=px(4))
         ttk.Label(page, text="成果か次の一手を入力。PC計測なしでも保存できます。").grid(
-            row=5, column=0, columnspan=2, sticky="w", padx=6, pady=10)
+            row=5, column=0, columnspan=2, sticky="w", padx=px(6), pady=px(10))
         self.finish_button = ttk.Button(page, text="日誌・日報を保存", command=self._finish_work)
-        self.finish_button.grid(row=5, column=2, sticky="e", pady=10)
+        self.finish_button.grid(row=5, column=2, sticky="e", pady=px(10))
         ttk.Label(history, text="案件で絞り込む").grid(row=0, column=0, sticky="w")
         self.history_filter = ttk.Combobox(history, width=40)
-        self.history_filter.grid(row=0, column=1, sticky="ew", padx=8)
+        self.history_filter.grid(row=0, column=1, sticky="ew", padx=px(8))
         show = ttk.Button(history, text="履歴を表示", command=self._render_history)
         show.grid(row=0, column=2)
         self.history_text = self._reader(history, 1)
@@ -995,11 +997,11 @@ class HomeView:
         self.review_text = self._reader(review, 0)
         ttk.Label(review, text="続けたい工夫").grid(row=1, column=0)
         self.rule_entry = ttk.Entry(review)
-        self.rule_entry.grid(row=1, column=1, sticky="ew", padx=8)
+        self.rule_entry.grid(row=1, column=1, sticky="ew", padx=px(8))
         keep = ttk.Button(review, text="自分のルールに追加", command=self._keep_rule)
         keep.grid(row=1, column=2)
         ttk.Label(review, text="改善候補の選択と完了は「日次入力」で記録できます。").grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=8)
+            row=2, column=0, columnspan=3, sticky="w", pady=px(8))
         self._buttons.extend((self.finish_button, self.resume_button, self.month_button, show, keep))
 
     def _on_monthly(self) -> None:
@@ -1010,11 +1012,11 @@ class HomeView:
     @staticmethod
     def _reader(page, row: int):
         widget = tk.Text(page, height=9, width=72, wrap="word", relief="flat",
-                         background="#edf5ef", foreground="#163d36", padx=12, pady=10, spacing3=3)
-        widget.grid(row=row, column=0, columnspan=3, sticky="nsew", pady=10)
+                         background="#edf5ef", foreground="#163d36", padx=px(12), pady=px(10), spacing3=px(3))
+        widget.grid(row=row, column=0, columnspan=3, sticky="nsew", pady=px(10))
         if hasattr(ttk, "Scrollbar"):
             scroll = ttk.Scrollbar(page, command=widget.yview)
-            scroll.grid(row=row, column=3, sticky="ns", pady=10)
+            scroll.grid(row=row, column=3, sticky="ns", pady=px(10))
             widget.configure(yscrollcommand=scroll.set)
         return widget
 
@@ -1752,7 +1754,7 @@ class HomeView:
         if self.workspace and not self.workspace.board and not self.workspace._details_visible:
             self.workspace.welcome(problem=message)
         if hasattr(self, "status_label"):
-            self.status_label.configure(text=f"エラー　{message}", wraplength=700)
+            self.status_label.configure(text=f"エラー　{message}", wraplength=px(700))
         self._set_text(self._text + f"\n\nエラー: {message}")
 
     def ask_confirmation(self, title: str, message: str) -> bool:
@@ -1874,6 +1876,15 @@ def _main_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _use_display_resolution() -> None:
+    """Draw at the display's own resolution. Otherwise Windows enlarges a 100% picture and blurs the text."""
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Launch the Home surface with real service ports and delayed activation."""
 
@@ -1891,6 +1902,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception as exc:
         config_error = exc
 
+    _use_display_resolution()
     try:
         root = tk.Tk()
     except Exception:
