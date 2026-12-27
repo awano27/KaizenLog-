@@ -10,7 +10,10 @@ from tests.test_workspace_home import desktop, settle  # noqa: F401
 
 
 @pytest.fixture(params=(1, 1.25, 1.5, 2))
-def zoom(request, tk_host):
+def zoom(request, tk_host, monkeypatch):
+    # Room for 200% even on a small CI display. The home window reads the size as it opens.
+    monkeypatch.setattr("tkinter.Misc.winfo_screenwidth", lambda _: 3840)
+    monkeypatch.setattr("tkinter.Misc.winfo_screenheight", lambda _: 2160)
     before = tk_host.tk.call("tk", "scaling")
     tk_host.tk.call("tk", "scaling", request.param * 96 / 72)
     yield request.param
@@ -44,12 +47,10 @@ def cut(window):
     return found
 
 
-def test_smallest_window_and_dialogs_keep_their_controls(zoom, desktop, monkeypatch):  # noqa: F811
+def test_smallest_window_and_dialogs_keep_their_controls(zoom, desktop):  # noqa: F811
     view, _ = desktop
     root = view.workspace.root
-    # Room for 200%, whatever display the tests run on.
-    monkeypatch.setattr("tkinter.Misc.winfo_screenwidth", lambda _: 3840)
-    monkeypatch.setattr("tkinter.Misc.winfo_screenheight", lambda _: 2160)
+    root.maxsize(3840, 2160)
     view.show_setup_entry()
     home = view.workspace
     home.try_sample_button.invoke()
@@ -57,6 +58,8 @@ def test_smallest_window_and_dialogs_keep_their_controls(zoom, desktop, monkeypa
     root.deiconify()
     assert root.minsize() == pytest.approx((820 * zoom, 550 * zoom), rel=0.01)
     root.geometry("{}x{}".format(*root.minsize()))
+    root.update()
+    assert (root.winfo_width(), root.winfo_height()) == root.minsize()
     assert not cut(root)
 
     home.draft_buttons["daily"].invoke()
