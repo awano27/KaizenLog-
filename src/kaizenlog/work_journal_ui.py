@@ -13,12 +13,14 @@ from .work_ui import (
     BRAND,
     FONT,
     INK,
-    PAPER,
     SOFT,
     button,
     dialog,
+    dots,
     frame,
     label,
+    px,
+    toggle,
 )
 
 
@@ -28,7 +30,7 @@ def _reader(parent, row: int) -> tk.Text:
     parent.rowconfigure(row, weight=1)
     text = tk.Text(
         box, font=(FONT, 10), bg=BASE, fg=INK, relief="flat", wrap="char",
-        height=5, width=48, padx=10, pady=5, spacing3=2, takefocus=True,
+        height=5, width=48, padx=px(10), pady=px(5), spacing3=px(2), takefocus=True,
     )
     bar = ttk.Scrollbar(box, command=text.yview)
     text.configure(yscrollcommand=bar.set)
@@ -46,11 +48,11 @@ class JournalReview:
         self, parent: tk.Toplevel, preview: EntryPreview, finish: Callable[[Choice | None], None]
     ):
         self.preview, self.parent, self.finish = preview, parent, finish
-        self.win = dialog(parent, "日誌の更新を確認", 670)
+        self.win = dialog(parent, "日誌の更新を確認", dots(parent, 670))
         self.win.bind("<Escape>", lambda _: self.close(None))
         self.win.protocol("WM_DELETE_WINDOW", lambda: self.close(None))
         self.win.rowconfigure(0, weight=1)
-        body = frame(self.win, padx=18, pady=14)
+        body = frame(self.win, padx=px(18), pady=px(14))
         body.grid(sticky="nsew")
         body.columnconfigure(0, weight=1)
         removed, added = preview.removed, preview.added
@@ -58,13 +60,13 @@ class JournalReview:
             f"置き換えると、前回から消える文が{len(removed)}行あります。"
             if removed else "今回の下書きに、前回の文はすべて残っています。"
         )
-        label(body, title, size=12, bold=True, fg=ALERT if removed else INK, wraplength=620).grid(
-            row=0, sticky="w", pady=(0, 6)
+        label(body, title, size=12, bold=True, fg=ALERT if removed else INK, wraplength=px(620)).grid(
+            row=0, sticky="w", pady=(0, px(6))
         )
         self.changes = _reader(body, 1)
         self.changes.tag_configure("remove", foreground=ALERT)
         self.changes.tag_configure("add", foreground=BRAND)
-        self.changes.tag_configure("title", font=(FONT, 10, "bold"), spacing1=5)
+        self.changes.tag_configure("title", font=(FONT, 10, "bold"), spacing1=px(5))
         for lines, prefix, tag in ((removed, "－", "remove"), (added, "＋", "add")):
             for line in lines:
                 self.changes.insert("end", f"{prefix} {line or '（空行）'}\n", tag)
@@ -85,24 +87,23 @@ class JournalReview:
             hint = "旧形式のため追記を区別できません。「追記を残して更新」では前回の全文を残します。"
         elif not can_keep:
             hint = "前回の削除を反映すると空欄になります。戻って下書きに文を足すか、置き換えてください。"
-        label(body, hint, fg=SOFT, wraplength=620).grid(row=2, sticky="w", pady=(10, 2))
+        label(body, hint, fg=SOFT, wraplength=px(620)).grid(row=2, sticky="w", pady=(px(10), px(2)))
         choices = frame(body)
-        choices.grid(row=3, sticky="ew", pady=(0, 6))
+        choices.grid(row=3, sticky="ew", pady=(0, px(6)))
         self.mode = tk.StringVar(self.win, "keep" if can_keep and not preview.legacy else "")
         for key, name in (("keep", "追記を残して更新"), ("replace", "今回の内容で置き換える")):
-            option = tk.Radiobutton(
-                choices, text=name, variable=self.mode, value=key, command=self.refresh,
-                font=(FONT, 10, "bold"), bg=PAPER, activebackground=PAPER, fg=INK,
+            option = toggle(
+                choices, name, variable=self.mode, value=key, command=self.refresh, bold=True, padding=px(2)
             )
-            option.pack(side="left", padx=(0, 12))
+            option.pack(side="left", padx=(0, px(12)))
             setattr(self, key, option)
         if not can_keep:
             self.keep.configure(state="disabled")
-        self.heading = label(body, bold=True, wraplength=620)
-        self.heading.grid(row=4, sticky="w", pady=(0, 4))
+        self.heading = label(body, bold=True, wraplength=px(620))
+        self.heading.grid(row=4, sticky="w", pady=(0, px(4)))
         self.result = _reader(body, 5)
-        label(body, str(preview.path), size=9, fg=SOFT, wraplength=620).grid(
-            row=6, sticky="w", pady=(6, 8)
+        label(body, str(preview.path), size=9, fg=SOFT, wraplength=px(620)).grid(
+            row=6, sticky="w", pady=(px(6), px(8))
         )
         actions = frame(body)
         actions.grid(row=7, sticky="ew")

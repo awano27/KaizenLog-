@@ -30,10 +30,12 @@ from .work_ui import (
     button,
     clear,
     dialog,
+    dots,
     entry,
     frame,
     label,
     lock_editor,
+    px,
     scroll_under_pointer,
 )
 from .work_unsaved import Unsaved
@@ -115,11 +117,10 @@ class WorkHome:
         self._shell.grid(row=0, column=0, sticky="nsew")
         self._shell.columnconfigure(0, weight=1)
         self._shell.rowconfigure(1, weight=1)
-        scale = max(1, root.winfo_fpixels("1i") / 96)
-        width = min(round(1060 * scale), max(760, root.winfo_screenwidth() - 60))
-        height = min(round(740 * scale), max(530, root.winfo_screenheight() - 115))
+        width = min(dots(root, 1060), max(760, root.winfo_screenwidth() - dots(root, 60)))
+        height = min(dots(root, 740), max(530, root.winfo_screenheight() - dots(root, 115)))
         root.geometry(f"{width}x{height}")
-        root.minsize(min(width, 820), min(height, 550))
+        root.minsize(min(width, dots(root, 820)), min(height, dots(root, 550)))
         root.bind("<MouseWheel>", scroll_under_pointer, add="+")
         root.bind("<Destroy>", self._on_destroy, add="+")
         root.bind("<F5>", self._reload, add="+")
@@ -152,27 +153,27 @@ class WorkHome:
 
     def _page(self, heading):
         clear(self._shell)
-        self.header = frame(self._shell, DARK, padx=22, pady=9)
+        self.header = frame(self._shell, DARK, padx=px(22), pady=px(9))
         self.header.grid(row=0, column=0, sticky="ew")
         label(self.header, "KaizenLog", size=16, bold=True, fg=PAPER).pack(side="left")
         if heading != "KaizenLog":
-            label(self.header, heading, fg="#b2ded2", bold=True).pack(side="left", padx=22)
+            label(self.header, heading, fg="#b2ded2", bold=True).pack(side="left", padx=px(22))
         self.content = frame(self._shell, BASE)
         self.content.grid(row=1, column=0, sticky="nsew")
-        bottom = frame(self._shell, PAPER, padx=22, pady=7)
+        bottom = frame(self._shell, PAPER, padx=px(22), pady=px(7))
         bottom.grid(row=2, column=0, sticky="ew")
-        self.status = label(bottom, "", fg=SOFT, size=10, wraplength=750)
+        self.status = label(bottom, "", fg=SOFT, size=10, wraplength=px(750))
         self.status.pack(side="left", fill="x", expand=True)
         if self.board:
-            self.refresh_button = button(bottom, "再読み込み  F5", self._reload, kind="quiet", pady=2)
+            self.refresh_button = button(bottom, "再読み込み  F5", self._reload, kind="quiet", pady=px(2))
             self.refresh_button.pack(side="right")
-            self.undo_button = button(bottom, "登録を元に戻す", self._undo_create, kind="outline", pady=2)
+            self.undo_button = button(bottom, "登録を元に戻す", self._undo_create, kind="outline", pady=px(2))
         self._created: tuple[Task, str] | None = None
 
     def _offer_undo(self, created: tuple[Task, str] | None):
         self._created = created
         if created:
-            self.undo_button.pack(side="right", padx=8)
+            self.undo_button.pack(side="right", padx=px(8))
         else:
             self.undo_button.pack_forget()
 
@@ -299,20 +300,20 @@ class WorkHome:
 
     def welcome(self, problem: str = "") -> None:
         self._page("はじめに")
-        panel = frame(self.content, padx=44, pady=36)
+        panel = frame(self.content, padx=px(44), pady=px(36))
         panel.place(relx=0.5, rely=0.48, anchor="center")
         label(panel, "仕事を中断しても、迷わず続きから。", size=20, bold=True).pack(anchor="w")
         label(panel, "ファイルか一行メモを残すと、次に確認することから再開できます。", fg=SOFT, size=11).pack(
-            anchor="w", pady=(8, 28)
+            anchor="w", pady=(px(8), px(28))
         )
         row = frame(panel)
         row.pack(fill="x")
-        self.begin_button = button(row, "自分の仕事で始める", self.setup, kind="primary", padx=20, pady=10)
+        self.begin_button = button(row, "自分の仕事で始める", self.setup, kind="primary", padx=px(20), pady=px(10))
         self.begin_button.pack(side="left")
-        self.try_sample_button = button(row, "サンプルで体験する", self.try_sample, padx=20, pady=10)
-        self.try_sample_button.pack(side="left", padx=12)
+        self.try_sample_button = button(row, "サンプルで体験する", self.try_sample, padx=px(20), pady=px(10))
+        self.try_sample_button.pack(side="left", padx=px(12))
         label(panel, "サンプルでは架空の受注管理データを使います。実際の記録には残りません。", fg=SOFT).pack(
-            anchor="w", pady=(20, 0)
+            anchor="w", pady=(px(20), 0)
         )
         if problem:
             self.begin_button.configure(state="disabled")
@@ -326,14 +327,13 @@ class WorkHome:
         if self.busy:
             return
         self._page("はじめに")
-        panel = frame(self.content, padx=24, pady=16)
+        panel = frame(self.content, padx=px(24), pady=px(16))
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(2, weight=1)
-        scale = max(1, self.root.winfo_fpixels("1i") / 96)
         panel.place(relx=0.5, rely=0.5, anchor="center")
         label(panel, "記録の保存先", size=18, bold=True).grid(row=0, column=0, sticky="w")
         vault = entry(panel, str(Path.home() / "Documents" / "KaizenLog"), width=12)
-        vault.grid(row=1, column=0, sticky="ew", pady=8, ipady=5)
+        vault.grid(row=1, column=0, sticky="ew", pady=px(8), ipady=px(5))
 
         def browse():
             path = filedialog.askdirectory(parent=self.root, title="このPCの保存先を選ぶ")
@@ -341,7 +341,7 @@ class WorkHome:
                 vault.delete(0, "end")
                 vault.insert(0, path)
 
-        button(panel, "変更…", browse).grid(row=1, column=1, padx=(8, 0))
+        button(panel, "変更…", browse).grid(row=1, column=1, padx=(px(8), 0))
         cfg_path = default_config_path()
         info = Scroller(panel)
         info.grid(row=2, column=0, columnspan=2, sticky="nsew")
@@ -351,33 +351,33 @@ class WorkHome:
             "作業履歴　.kaizenlog/work.sqlite3（メモ・確認結果・パスと版の情報）\n"
             "日誌　01 Daily Notes（日誌に反映したときに作成）",
             fg=SOFT,
-            wraplength=540,
+            wraplength=px(540),
         )
         description.pack(anchor="w")
         warning = label(
             panel, "暗号化されません。共有・同期されないフォルダーを選んでください。",
-            fg=ALERT, size=10, wraplength=540,
+            fg=ALERT, size=10, wraplength=px(540),
         )
-        warning.grid(row=3, column=0, columnspan=2, pady=(10, 0), sticky="w")
+        warning.grid(row=3, column=0, columnspan=2, pady=(px(10), 0), sticky="w")
 
         def fit(event):
             if event.widget is not self.content:
                 return
-            width = min(round(630 * scale), max(320, event.width - 32))
-            description.configure(wraplength=width - 72)
-            warning.configure(wraplength=width - 50)
+            width = min(dots(panel, 630), max(320, event.width - dots(panel, 32)))
+            description.configure(wraplength=width - dots(panel, 72))
+            warning.configure(wraplength=width - dots(panel, 50))
             info.canvas.configure(height=description.winfo_reqheight() + 2)
             height = sum(
                 widget.winfo_reqheight() for widget in (description, warning, actions, vault)
-            ) + panel.grid_slaves(row=0)[0].winfo_reqheight() + 102
-            panel.place_configure(width=width, height=min(height, event.height - 22))
+            ) + panel.grid_slaves(row=0)[0].winfo_reqheight() + dots(panel, 102)
+            panel.place_configure(width=width, height=min(height, event.height - dots(panel, 22)))
 
         for key, direction in (("Up", -1), ("Down", 1)):
             info.canvas.bind(f"<{key}>", lambda _, n=direction: info.canvas.yview_scroll(n, "units"))
         info.canvas.configure(takefocus=True, highlightthickness=1, highlightbackground=PAPER, highlightcolor=BRAND)
         self.content.bind("<Configure>", fit)
         actions = frame(panel)
-        actions.grid(row=4, column=0, columnspan=2, pady=(12, 0), sticky="ew")
+        actions.grid(row=4, column=0, columnspan=2, pady=(px(12), 0), sticky="ew")
         button(actions, "戻る", lambda: None if self.busy else self.welcome()).pack(side="left")
 
         def save():
@@ -570,56 +570,56 @@ class WorkHome:
                 self.use_own_button = button(
                     self.header, "自分の仕事で始める", self._use_own, kind="outline"
                 )
-                self.use_own_button.pack(side="right", padx=(4, 8))
+                self.use_own_button.pack(side="right", padx=(px(4), px(8)))
         else:
             self.detail_button = button(self.header, "日誌・詳細", self.show_details, kind="header")
             self.detail_button.pack(side="right")
             button(self.header, "保存先", self.location, kind="header").pack(side="right")
         self.content.columnconfigure(0, weight=1)
         self.content.rowconfigure(1, weight=1)
-        capture = frame(self.content, PAPER, padx=18, pady=9)
+        capture = frame(self.content, PAPER, padx=px(18), pady=px(9))
         capture.grid(row=0, column=0, sticky="ew")
         capture.columnconfigure(1, weight=1)
-        label(capture, "新しい作業を残す", bold=True, size=11).grid(row=0, column=0, padx=(0, 12))
+        label(capture, "新しい作業を残す", bold=True, size=11).grid(row=0, column=0, padx=(0, px(12)))
         self.memo = entry(capture, width=5)
-        self.memo.grid(row=0, column=1, ipady=5, sticky="ew")
+        self.memo.grid(row=0, column=1, ipady=px(5), sticky="ew")
         self.memo.bind("<Return>", lambda e: self.capture())
-        self.save_button = button(capture, "新規保存", self.capture, kind="primary", padx=14)
-        self.save_button.grid(row=0, column=2, padx=(8, 12))
+        self.save_button = button(capture, "新規保存", self.capture, kind="primary", padx=px(14))
+        self.save_button.grid(row=0, column=2, padx=(px(8), px(12)))
         self.pick_button = button(capture, "ファイルを選ぶ", self.pick_new)
         self.pick_button.grid(row=0, column=3)
-        button(capture, "フォルダー", lambda: self.pick_new(folder=True)).grid(row=0, column=4, padx=(6, 0))
+        button(capture, "フォルダー", lambda: self.pick_new(folder=True)).grid(row=0, column=4, padx=(px(6), 0))
         self.hint = label(capture, fg=SOFT, size=9)
-        self.hint.grid(row=1, column=1, columnspan=4, sticky="w", pady=(4, 0))
+        self.hint.grid(row=1, column=1, columnspan=4, sticky="w", pady=(px(4), 0))
         body = frame(self.content, BASE)
-        body.grid(row=1, column=0, sticky="nsew", padx=16, pady=10)
+        body.grid(row=1, column=0, sticky="nsew", padx=px(16), pady=px(10))
         body.columnconfigure(0, weight=3, uniform="main")
         body.columnconfigure(1, weight=7, uniform="main")
         body.rowconfigure(1, weight=1)
         left = frame(body, BASE)
-        left.grid(row=0, rowspan=2, column=0, sticky="nsew", padx=(0, 12))
+        left.grid(row=0, rowspan=2, column=0, sticky="nsew", padx=(0, px(12)))
         tabs = frame(left, BASE)
-        tabs.pack(fill="x", pady=(0, 8))
-        self.current_tab = button(tabs, "中断・作業中", lambda: self.switch(False), kind="quiet", padx=6)
+        tabs.pack(fill="x", pady=(0, px(8)))
+        self.current_tab = button(tabs, "中断・作業中", lambda: self.switch(False), kind="quiet", padx=px(6))
         self.current_tab.pack(side="left")
-        self.done_tab = button(tabs, "完了", lambda: self.switch(True), kind="quiet", padx=6)
+        self.done_tab = button(tabs, "完了", lambda: self.switch(True), kind="quiet", padx=px(6))
         self.done_tab.pack(side="right")
         self.search = frame(left, BASE)
-        self.search.pack(fill="x", pady=(0, 8))
+        self.search.pack(fill="x", pady=(0, px(8)))
         self.find_entry = entry(self.search, width=9)
-        self.find_entry.pack(side="left", fill="x", expand=True, ipady=2)
+        self.find_entry.pack(side="left", fill="x", expand=True, ipady=px(2))
         self.find_entry.bind("<Return>", lambda e: self.find_work())
         self.find_entry.bind("<Escape>", lambda e: self.clear_search())
-        self.find_button = button(self.search, "検索", self.find_work, padx=6, pady=3)
-        self.find_button.pack(side="left", padx=(4, 0))
-        button(self.search, "全件", self.clear_search, kind="quiet", padx=4, pady=3).pack(side="left")
+        self.find_button = button(self.search, "検索", self.find_work, padx=px(6), pady=px(3))
+        self.find_button.pack(side="left", padx=(px(4), 0))
+        button(self.search, "全件", self.clear_search, kind="quiet", padx=px(4), pady=px(3)).pack(side="left")
         self.pages = frame(left, BASE)
         self.newer_button = button(
-            self.pages, "前へ", lambda: self.refresh(self._newer_id), kind="quiet", padx=6, pady=4
+            self.pages, "前へ", lambda: self.refresh(self._newer_id), kind="quiet", padx=px(6), pady=px(4)
         )
         self.newer_button.pack(side="left")
         self.older_button = button(
-            self.pages, "次へ", lambda: self.refresh(self._older_id), kind="quiet", padx=6, pady=4
+            self.pages, "次へ", lambda: self.refresh(self._older_id), kind="quiet", padx=px(6), pady=px(4)
         )
         self.older_button.pack(side="right")
         self.page_number = label(self.pages, fg=SOFT, size=9, anchor="center")
@@ -627,17 +627,17 @@ class WorkHome:
         self.list = Scroller(left, BASE)
         self.list.pack(fill="both", expand=True)
         self.filters = frame(body, BASE)
-        self.filters.grid(row=0, column=1, sticky="ew", pady=(0, 7))
+        self.filters.grid(row=0, column=1, sticky="ew", pady=(0, px(7)))
         self.filter_heading = label(self.filters, "残っている確認", bold=True, size=10)
-        self.filter_heading.pack(side="left", padx=(0, 6))
+        self.filter_heading.pack(side="left", padx=(0, px(6)))
         self.filter_buttons = {}
         for kind in ("pending", "investigate", "file"):
-            control = button(self.filters, "", lambda key=kind: self.filter_by(key), kind="outline", padx=8)
-            control.pack(side="left", padx=3)
+            control = button(self.filters, "", lambda key=kind: self.filter_by(key), kind="outline", padx=px(8))
+            control.pack(side="left", padx=px(3))
             self.filter_buttons[kind] = control
         self.right = Scroller(body)
         self.right.grid(row=1, column=1, sticky="nsew")
-        self.report_bar = frame(self.content, PAPER, padx=15, pady=7)
+        self.report_bar = frame(self.content, PAPER, padx=px(15), pady=px(7))
         self.report_bar.grid(row=2, column=0, sticky="ew", pady=(0, 1))
         self.summary = label(self.report_bar, "", fg=BRAND, bold=True)
         self.summary.pack(side="left")
@@ -650,9 +650,9 @@ class WorkHome:
                 "日報の下書き" if key == "daily" else caption,
                 lambda k=key: self.show_draft(k),
                 kind="primary" if key == "daily" else "plain",
-                padx=10,
+                padx=px(10),
             )
-            btn.pack(side="left", padx=(6, 0))
+            btn.pack(side="left", padx=(px(6), 0))
             self.draft_buttons[key] = btn
         self._start_drop()
         self._compact = None
@@ -667,9 +667,8 @@ class WorkHome:
         if event and event.widget is not self.content:
             return
         width = event.width if event else self.root.winfo_width()
-        scale = max(1, self.root.winfo_fpixels("1i") / 96)
-        compact = width < 780 * scale
-        self.status.configure(wraplength=max(240, width - round(180 * scale)))
+        compact = width < dots(self.root, 780)
+        self.status.configure(wraplength=max(240, width - dots(self.root, 180)))
         if compact == self._compact:
             return
         self._compact = compact
@@ -677,11 +676,11 @@ class WorkHome:
         if compact:
             self.filter_heading.pack_forget()
         else:
-            self.filter_heading.pack(side="left", before=self.filter_buttons["pending"], padx=(0, 6))
+            self.filter_heading.pack(side="left", before=self.filter_buttons["pending"], padx=(0, px(6)))
         short = {"daily": "日報", "request": "AI依頼文", "handoff": "引き継ぎ", "history": "履歴"}
         for key, control in self.draft_buttons.items():
             full = "日報の下書き" if key == "daily" else DRAFT_NAMES[key]
-            control.configure(text=short[key] if compact else full, padx=6 if compact else 10)
+            control.configure(text=short[key] if compact else full, padx=px(6) if compact else px(10))
         if hasattr(self, "view") and self.tasks:
             self._show_filters()
             self._show_counts()
@@ -857,7 +856,7 @@ class WorkHome:
                 if focus_next:
                     self._focus_next()
             else:
-                panel = frame(self.right.body, padx=28, pady=32)
+                panel = frame(self.right.body, padx=px(28), pady=px(32))
                 panel.pack(fill="x")
                 if query or kind:
                     label(panel, "条件に合う作業がありません。", bold=True, size=14).pack(anchor="w")
@@ -865,13 +864,13 @@ class WorkHome:
                         panel,
                         "別の条件を選ぶか、「全件」で絞り込みを解除できます。",
                         fg=SOFT,
-                        wraplength=410,
-                    ).pack(anchor="w", pady=12)
+                        wraplength=px(410),
+                    ).pack(anchor="w", pady=px(12))
                     button(panel, "すべての作業に戻る", self.clear_search).pack(anchor="w")
                 elif show_done:
                     label(panel, "完了した作業はまだありません。", bold=True, size=14).pack(anchor="w")
                     label(panel, "「中断・作業中」から戻りたい仕事を選べます。", fg=SOFT).pack(
-                        anchor="w", pady=12
+                        anchor="w", pady=px(12)
                     )
                 else:
                     label(
@@ -879,7 +878,7 @@ class WorkHome:
                         "次に開くファイルか、一行メモを残しましょう。",
                         bold=True,
                         size=14,
-                        wraplength=450,
+                        wraplength=px(450),
                     ).pack(anchor="w")
                     label(
                         panel,
@@ -887,11 +886,11 @@ class WorkHome:
                         "戻ったら「このメモを確認する」で、同じ一行に結果を付けられます。",
                         fg=SOFT,
                         size=11,
-                        wraplength=460,
-                    ).pack(anchor="w", pady=14)
+                        wraplength=px(460),
+                    ).pack(anchor="w", pady=px(14))
                     if not self.sample:
                         button(panel, "従来の日誌・案件履歴を開く", self.show_details).pack(
-                            anchor="w", pady=10
+                            anchor="w", pady=px(10)
                         )
             hint = "記録はこのPCに保存されます。"
             if self.sample:
@@ -948,7 +947,7 @@ class WorkHome:
             control.configure(
                 text=(("● " if self._compact else "解除  ") if chosen else "") + names[kind],
                 font=(FONT, 9 if self._compact else 10),
-                padx=4 if self._compact else 8,
+                padx=px(4) if self._compact else px(8),
                 fg=PAPER if chosen else (ALERT if kind == "investigate" and issues else BRAND),
                 bg=BRAND if chosen else PAPER,
             )
@@ -971,22 +970,22 @@ class WorkHome:
             self.pages.pack_forget()
             visible = group
         if not group:
-            label(self.list.body, "該当する作業はありません", fg=SOFT).pack(anchor="w", padx=8, pady=12)
+            label(self.list.body, "該当する作業はありません", fg=SOFT).pack(anchor="w", padx=px(8), pady=px(12))
         selected_row = None
         for task in visible:
             chosen = task == self.selected
             item = frame(self.list.body, BRAND if chosen else LINE)
-            item.pack(fill="x", pady=(0, 7))
+            item.pack(fill="x", pady=(0, px(7)))
             if chosen:
                 selected_row = item
             bg = MINT if chosen else PAPER
-            face = frame(item, bg, padx=10, pady=8)
-            face.pack(fill="both", expand=True, padx=(4 if chosen else 1, 1), pady=1)
+            face = frame(item, bg, padx=px(10), pady=px(8))
+            face.pack(fill="both", expand=True, padx=(px(4) if chosen else 1, 1), pady=1)
             meta = task.project or "案件未指定"
             label(face, f"{_short(meta, 12)}    {task.updated_at:%m/%d %H:%M}", fg=SOFT, size=9).pack(
                 anchor="w"
             )
-            label(face, _short(task.title, 18), bold=True, size=11, wraplength=206).pack(anchor="w", pady=3)
+            label(face, _short(task.title, 18), bold=True, size=11, wraplength=px(206)).pack(anchor="w", pady=px(3))
             status = {"paused": "中断", "active": "作業中", "done": "完了"}[task.status]
             checks = task.checks
             pending = sum(c.state == "pending" for c in checks)
@@ -1000,7 +999,7 @@ class WorkHome:
             left = self._remaining(self.view.checks(task))
             upcoming = left.label if left else task.next_step
             if upcoming and task.status != "done":
-                label(face, _short(upcoming, 32), fg=SOFT, wraplength=196, size=9).pack(anchor="w")
+                label(face, _short(upcoming, 32), fg=SOFT, wraplength=px(196), size=9).pack(anchor="w")
             if task.target:
                 target = Path(task.target)
                 folder = (
@@ -1008,7 +1007,7 @@ class WorkHome:
                     if self.sample and target.parent == Path(self.sample.name)
                     else target.parent.name
                 )
-                label(face, _short(folder + " / " + target.name, 25), fg=SOFT, size=9, wraplength=196).pack(
+                label(face, _short(folder + " / " + target.name, 25), fg=SOFT, size=9, wraplength=px(196)).pack(
                     anchor="w"
                 )
             face.bind("<Configure>", self._wrap_details)
@@ -1059,18 +1058,18 @@ class WorkHome:
     def _show_task(self, task, state):
         self._load_id = task.id
         board = self.board
-        panel = frame(self.right.body, padx=16, pady=11)
+        panel = frame(self.right.body, padx=px(16), pady=px(11))
         panel.pack(fill="x")
         head = frame(panel)
         head.pack(fill="x")
         project = task.project or "案件未指定"
         status = {"paused": "中断", "active": "作業中", "done": "完了"}[task.status]
         when = task.paused_at if task.status == "paused" else task.updated_at
-        self.edit_button = button(head, "編集", lambda: self.edit(task), kind="quiet", pady=2)
+        self.edit_button = button(head, "編集", lambda: self.edit(task), kind="quiet", pady=px(2))
         self.edit_button.pack(side="right")
         label(head, f"{_short(project, 18)}　・　{status}　{when:%m/%d %H:%M}", fg=SOFT).pack(side="left")
         row = frame(panel)
-        row.pack(fill="x", pady=(2, 7))
+        row.pack(fill="x", pady=(px(2), px(7)))
         if task.status == "done":
             action, command = "作業に戻す", lambda: self.change(lambda: board.reopen(task), "中断・作業中に戻しました。")
         elif task.status == "paused":
@@ -1079,33 +1078,33 @@ class WorkHome:
             action, command = "この作業を中断", lambda: self._pause(task)
         title_row = row
         if task.status == "active":
-            row = frame(panel, MINT, padx=7, pady=6)
-            row.pack(fill="x", pady=(0, 6))
+            row = frame(panel, MINT, padx=px(7), pady=px(6))
+            row.pack(fill="x", pady=(0, px(6)))
             label(row, "次にすること（任意）", fg=BRAND, size=10).pack(side="left")
             self.pause_entry = entry(row, self._pause_notes.get(task.id, ""), width=4)
-            self.pause_entry.pack(side="left", fill="x", expand=True, ipady=3, padx=(4, 0))
+            self.pause_entry.pack(side="left", fill="x", expand=True, ipady=px(3), padx=(px(4), 0))
             self.pause_entry.bind("<Return>", lambda e: self._pause(task))
             self.right.watch(self.pause_entry, row)
-        self.resume_button = button(row, action, command, kind="primary", padx=12)
-        self.resume_button.pack(side="right", padx=(6, 0))
-        title = label(title_row, task.title, bold=True, size=15, wraplength=350)
+        self.resume_button = button(row, action, command, kind="primary", padx=px(12))
+        self.resume_button.pack(side="right", padx=(px(6), 0))
+        title = label(title_row, task.title, bold=True, size=15, wraplength=px(350))
         title.pack(side="left", fill="x", expand=True)
         title.bind("<Configure>", lambda e: title.configure(wraplength=max(100, e.width - 3)))
         self._file(panel, task, state)
         chosen = {s.check_id: s.instruction for s in self.step_options if s.selected}
         if self.step_options:
-            previous = frame(panel, BASE, padx=8, pady=4)
-            previous.pack(fill="x", pady=(3, 0))
+            previous = frame(panel, BASE, padx=px(8), pady=px(4))
+            previous.pack(fill="x", pady=(px(3), 0))
             self.steps_button = button(
                 previous, "手順を選ぶ" if state in CURRENT else "手順を見る",
-                lambda: self._show_steps(task, state), kind="outline", padx=8,
+                lambda: self._show_steps(task, state), kind="outline", padx=px(8),
             )
             self.steps_button.pack(side="right")
-            label(previous, f"前の版で予定していた手順　{len(self.step_options)}件", fg=BRAND, wraplength=310).pack(
+            label(previous, f"前の版で予定していた手順　{len(self.step_options)}件", fg=BRAND, wraplength=px(310)).pack(
                 side="left", fill="x", expand=True
             )
         facts = frame(panel)
-        facts.pack(fill="x", pady=(6, 4))
+        facts.pack(fill="x", pady=(px(6), px(4)))
         checks = self.view.checks(task)
         upcoming = self._remaining(checks)
         for i, (name, value) in enumerate(
@@ -1117,14 +1116,14 @@ class WorkHome:
         ):
             if value:
                 label(facts, name, fg=BRAND if i == 0 else SOFT, bold=True).grid(
-                    row=i, column=0, padx=(0, 14), pady=3, sticky="nw"
+                    row=i, column=0, padx=(0, px(14)), pady=px(3), sticky="nw"
                 )
-                label(facts, _short(value, 110), bold=i == 0, wraplength=405).grid(
-                    row=i, column=1, pady=3, sticky="w"
+                label(facts, _short(value, 110), bold=i == 0, wraplength=px(405)).grid(
+                    row=i, column=1, pady=px(3), sticky="w"
                 )
         facts.columnconfigure(1, weight=1)
         facts.bind("<Configure>", self._wrap_facts)
-        frame(panel, LINE, height=1).pack(fill="x", pady=(7, 10))
+        frame(panel, LINE, height=1).pack(fill="x", pady=(px(7), px(10)))
         caption = frame(panel)
         caption.pack(fill="x")
         confirmed = sum(c.state == "confirmed" for c in checks)
@@ -1133,34 +1132,34 @@ class WorkHome:
             offer = f"確認例・候補（{self.suggestion_count}）" if self.suggestion_count else "確認例・候補"
             self.suggestions_button = button(
                 caption, offer, lambda: self.show_suggestions(task),
-                kind="plain" if self.suggestion_count else "quiet", padx=7, pady=3,
+                kind="plain" if self.suggestion_count else "quiet", padx=px(7), pady=px(3),
             )
             self.suggestions_button.pack(side="right")
-        label(caption, "本人の確認" + count, bold=True, size=11, wraplength=270).pack(side="left")
+        label(caption, "本人の確認" + count, bold=True, size=11, wraplength=px(270)).pack(side="left")
         self.check_buttons = {}
         self.correction_buttons = {}
         self.recheck_buttons = {}
         self.check_rows = {}
         if not checks and task.status != "done" and state in CURRENT:
             direct = frame(panel)
-            direct.pack(fill="x", pady=(7, 1))
+            direct.pack(fill="x", pady=(px(7), 1))
             self.memo_check_button = button(
                 direct, "このメモを確認する", lambda: self.check_result(task, None), kind="primary"
             )
             self.memo_check_button.pack(side="left")
-            label(direct, "メモのまま残すこともできます。", fg=SOFT, size=9, wraplength=220).pack(
-                side="left", padx=9
+            label(direct, "メモのまま残すこともできます。", fg=SOFT, size=9, wraplength=px(220)).pack(
+                side="left", padx=px(9)
             )
         for check in sorted(checks, key=lambda c: c.state == "confirmed"):
-            line = frame(panel, pady=3)
-            line.pack(fill="x", pady=(4, 0))
+            line = frame(panel, pady=px(3))
+            line.pack(fill="x", pady=(px(4), 0))
             self.check_rows[check.id] = line
             kind = check.state
             tint, ink = {"pending": (BASE, SOFT), "investigate": (WARM, ALERT), "confirmed": (MINT, BRAND)}[
                 kind
             ]
-            chip = frame(line, tint, padx=6, pady=3)
-            chip.pack(side="left", anchor="n", pady=2)
+            chip = frame(line, tint, padx=px(6), pady=px(3))
+            chip.pack(side="left", anchor="n", pady=px(2))
             label(chip, VERDICTS[kind], fg=ink, bold=True, size=9, width=7, anchor="center").pack()
             if task.status != "done" and state in CURRENT:
                 actions = frame(line)
@@ -1168,7 +1167,7 @@ class WorkHome:
                 if kind == "pending":
                     review = button(
                         actions, "結果を記録", lambda c=check: self.check_result(task, c),
-                        kind="primary" if check == upcoming else "plain", padx=10, pady=3,
+                        kind="primary" if check == upcoming else "plain", padx=px(10), pady=px(3),
                     )
                     review.pack(anchor="e")
                     self.check_buttons[check.id] = review
@@ -1176,13 +1175,13 @@ class WorkHome:
                     follow = button(
                         actions, "調査結果を記録" if kind == "investigate" else "今日、再確認した",
                         lambda c=check: self.check_result(task, c, recheck=True),
-                        kind="primary" if check == upcoming else "plain", padx=7, pady=3,
+                        kind="primary" if check == upcoming else "plain", padx=px(7), pady=px(3),
                     )
                     follow.pack(anchor="e")
                     self.recheck_buttons[check.id] = follow
                     correct = button(
                         actions, "記録を訂正", lambda c=check: self.check_result(task, c),
-                        kind="quiet", padx=7, pady=2,
+                        kind="quiet", padx=px(7), pady=px(2),
                     )
                     correct.pack(anchor="e")
                     self.correction_buttons[check.id] = correct
@@ -1190,18 +1189,18 @@ class WorkHome:
                 for action in actions.winfo_children():
                     self.right.watch(action, line)
             detail = frame(line)
-            detail.pack(side="left", padx=8, fill="x", expand=True, anchor="n")
-            label(detail, check.label, wraplength=270, bold=kind != "confirmed", pady=3).pack(anchor="w")
+            detail.pack(side="left", padx=px(8), fill="x", expand=True, anchor="n")
+            label(detail, check.label, wraplength=px(270), bold=kind != "confirmed", pady=px(3)).pack(anchor="w")
             if check.follow_up:
-                label(detail, "次に　" + _short(check.follow_up, 85), fg=BRAND, wraplength=265).pack(anchor="w")
+                label(detail, "次に　" + _short(check.follow_up, 85), fg=BRAND, wraplength=px(265)).pack(anchor="w")
             if check.id in chosen:
-                label(detail, "手順　" + _short(chosen[check.id], 85), fg=BRAND, wraplength=265).pack(anchor="w")
+                label(detail, "手順　" + _short(chosen[check.id], 85), fg=BRAND, wraplength=px(265)).pack(anchor="w")
             if check.observed:
-                label(detail, "観測　" + _short(check.observed, 68), fg=SOFT, size=9, wraplength=265).pack(
+                label(detail, "観測　" + _short(check.observed, 68), fg=SOFT, size=9, wraplength=px(265)).pack(
                     anchor="w"
                 )
             if check.result and check.result != check.observed:
-                label(detail, "判定　" + _short(check.result, 68), fg=ink, size=9, wraplength=265).pack(
+                label(detail, "判定　" + _short(check.result, 68), fg=ink, size=9, wraplength=px(265)).pack(
                     anchor="w"
                 )
             if check.checked_at:
@@ -1209,9 +1208,9 @@ class WorkHome:
             detail.bind("<Configure>", self._wrap_details)
         if task.status != "done":
             controls = frame(panel)
-            controls.pack(fill="x", pady=(9, 5))
+            controls.pack(fill="x", pady=(px(9), px(5)))
             self.check_entry = entry(controls, self._check_notes.get(task.id, ""))
-            self.check_entry.pack(side="left", fill="x", expand=True, ipady=4)
+            self.check_entry.pack(side="left", fill="x", expand=True, ipady=px(4))
 
             def add():
                 value = self.check_entry.get()
@@ -1226,20 +1225,20 @@ class WorkHome:
 
             self.check_entry.bind("<Return>", lambda e: add())
             self.add_button = button(controls, "項目を追加", add)
-            self.add_button.pack(side="right", padx=(7, 0))
+            self.add_button.pack(side="right", padx=(px(7), 0))
             self.complete_button = button(panel, "作業を完了", lambda: self.finish(task), kind="quiet")
-            self.complete_button.pack(anchor="e", pady=(4, 0))
+            self.complete_button.pack(anchor="e", pady=(px(4), 0))
         self._watch_controls(panel)
 
     @staticmethod
     def _wrap_details(event):
         for child in event.widget.winfo_children():
-            child.configure(wraplength=max(90, event.width - 24))
+            child.configure(wraplength=max(90, event.width - dots(child, 24)))
 
     @staticmethod
     def _wrap_facts(event):
         for child in event.widget.grid_slaves(column=1):
-            child.configure(wraplength=max(100, event.width - 140))
+            child.configure(wraplength=max(100, event.width - dots(child, 140)))
 
     def _watch_controls(self, parent):
         for child in parent.winfo_children():
@@ -1331,7 +1330,7 @@ class WorkHome:
     def _file(self, panel, task: Task, state: str):
         board = self.board
         invalid = state not in ("none", "current")
-        strip = frame(panel, WARM if invalid else BASE, padx=9, pady=8)
+        strip = frame(panel, WARM if invalid else BASE, padx=px(9), pady=px(8))
         strip.pack(fill="x")
         messages = {
             "missing": "対象が見つかりません。移動先を指定してください。",
@@ -1339,8 +1338,8 @@ class WorkHome:
             "unavailable": "読み取れません。ローカルの対象を指定し直してください。",
         }
         if invalid:
-            self.file_message = label(strip, messages[state], fg=ALERT, bold=True, wraplength=430)
-            self.file_message.pack(anchor="w", pady=(0, 6))
+            self.file_message = label(strip, messages[state], fg=ALERT, bold=True, wraplength=px(430))
+            self.file_message.pack(anchor="w", pady=(0, px(6)))
         line = frame(strip, strip.cget("bg"))
         line.pack(fill="x")
         line.columnconfigure(0, weight=1)
@@ -1350,17 +1349,17 @@ class WorkHome:
                 strip,
                 "作業フォルダーだけを照合します。中のファイルの変更は検出しません。",
                 fg=SOFT,
-                wraplength=430,
+                wraplength=px(430),
                 size=9,
-            ).pack(anchor="w", pady=(0, 5))
+            ).pack(anchor="w", pady=(0, px(5)))
         if task.target:
             name = button(
                 line,
                 _short(Path(task.target).name, 18),
                 lambda: messagebox.showinfo("対象の場所（手元のみ）", task.target, parent=self.root),
                 kind="quiet",
-                padx=3,
-                wraplength=140,
+                padx=px(3),
+                wraplength=px(140),
             )
         else:
             name = label(line, "対象はあとから追加できます", fg=SOFT, size=9)
@@ -1369,12 +1368,12 @@ class WorkHome:
         actions.grid(row=0, column=1, sticky="e")
 
         def fit(event):
-            stacked = event.width < name.winfo_reqwidth() + actions.winfo_reqwidth() + 6
-            actions.grid_configure(row=int(stacked), column=0 if stacked else 1, pady=(4 if stacked else 0, 0))
+            stacked = event.width < name.winfo_reqwidth() + actions.winfo_reqwidth() + dots(line, 6)
+            actions.grid_configure(row=int(stacked), column=0 if stacked else 1, pady=(px(4) if stacked else 0, 0))
 
         line.bind("<Configure>", fit)
         self.folder_button = button(
-            actions, "フォルダー", lambda: self.choose_target(task, folder=True), kind="quiet", padx=5
+            actions, "フォルダー", lambda: self.choose_target(task, folder=True), kind="quiet", padx=px(5)
         )
         self.folder_button.pack(side="right")
         self.attach_button = button(
@@ -1382,7 +1381,7 @@ class WorkHome:
             "ファイル再指定" if task.target else "ファイルを追加",
             lambda: self.choose_target(task),
             kind="quiet",
-            padx=6,
+            padx=px(6),
         )
         self.attach_button.pack(side="right")
         if state == "current":
@@ -1395,13 +1394,13 @@ class WorkHome:
                     waiting="対象を再確認しています…",
                 ),
                 kind="outline",
-                padx=10,
+                padx=px(10),
             )
             self.open_button.pack(side="right")
         elif state == "changed":
             stamp = self.view.versions[task.id]
             self.version_button = button(
-                actions, "この版で確認", lambda: self.attach(task, Path(task.target), stamp), kind="warn", padx=8
+                actions, "この版で確認", lambda: self.attach(task, Path(task.target), stamp), kind="warn", padx=px(8)
             )
             self.version_button.pack(side="right")
 
@@ -1464,11 +1463,11 @@ class WorkHome:
         if self._wait_for_read(lambda: self.edit(task)):
             return
         win = dialog(self.root, "作業を編集")
-        form = frame(win, padx=22, pady=18)
+        form = frame(win, padx=px(22), pady=px(18))
         form.grid(sticky="nsew")
         form.columnconfigure(1, weight=1)
         label(form, "作業の続き", bold=True, size=16).grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 14)
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, px(14))
         )
         self.fields = {}
         for i, (key, name) in enumerate(
@@ -1481,7 +1480,7 @@ class WorkHome:
             ),
             1,
         ):
-            label(form, name).grid(row=i, column=0, sticky="w", padx=(0, 14))
+            label(form, name).grid(row=i, column=0, sticky="w", padx=(0, px(14)))
             if key == "project":
                 field = ttk.Combobox(
                     form,
@@ -1492,21 +1491,21 @@ class WorkHome:
             else:
                 field = entry(form, getattr(task, key), width=42)
             self.fields[key] = field
-            field.grid(row=i, column=1, sticky="ew", pady=6, ipady=4)
+            field.grid(row=i, column=1, sticky="ew", pady=px(6), ipady=px(4))
         label(
             form,
             "作業名以外は任意です。AIの報告と本人の確認結果は分けて保存します。",
             fg=SOFT,
-            wraplength=450,
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=10)
+            wraplength=px(450),
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=px(10))
 
         def save():
             values = {name: field.get() for name, field in self.fields.items()}
             self.change(lambda: self.board.edit(task, **values), "作業の内容を保存しました。", win=win)
 
         self.delete_button = button(form, "この作業を削除…", lambda: self.delete(task, win), kind="quiet")
-        self.delete_button.grid(row=7, column=0, sticky="w", pady=(10, 0))
+        self.delete_button.grid(row=7, column=0, sticky="w", pady=(px(10), 0))
         self.dialog_save = button(form, "変更を保存", save, kind="primary")
-        self.dialog_save.grid(row=7, column=1, sticky="e", pady=(10, 0))
+        self.dialog_save.grid(row=7, column=1, sticky="e", pady=(px(10), 0))
         win.bind("<Return>", lambda e: save())
         self.fields["title"].focus_set()

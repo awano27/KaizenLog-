@@ -20,6 +20,16 @@ WARM = "#fff0df"
 FONT = "Yu Gothic UI" if sys.platform == "win32" else "TkDefaultFont"
 
 
+def px(n: int) -> str:
+    """A distance designed at 100% zoom, as points, so Tk enlarges it together with the text."""
+    return f"{n * 0.75}p"
+
+
+def dots(widget: tk.Misc, n: int) -> int:
+    """The same distance in real screen dots, for arithmetic with measured sizes."""
+    return round(n * widget.winfo_fpixels("1i") / 96)
+
+
 def frame(master, bg=PAPER, **options) -> tk.Frame:
     return tk.Frame(master, bg=bg, **options)
 
@@ -55,8 +65,8 @@ def button(master, text, command: Callable, *, kind="plain", **kw) -> tk.Button:
         fg=fg,
         activebackground=hover,
         activeforeground=fg,
-        padx=kw.pop("padx", 12),
-        pady=kw.pop("pady", 5),
+        padx=kw.pop("padx", px(12)),
+        pady=kw.pop("pady", px(5)),
         font=(FONT, 10, "bold" if kind == "primary" else "normal"),
         borderwidth=0,
         cursor="hand2",
@@ -67,6 +77,22 @@ def button(master, text, command: Callable, *, kind="plain", **kw) -> tk.Button:
         takefocus=True,
         **kw,
     )
+
+
+def toggle(master, text, *, size=10, bold=False, fg=INK, padding=0, wraplength=0, **kw) -> ttk.Checkbutton:
+    """A check box, or a radio button if it is given a value.
+
+    The classic Tk ones keep a 13-dot mark at every zoom level. Windows draws these to scale.
+    """
+    kind = ttk.Radiobutton if "value" in kw else ttk.Checkbutton
+    bg = master.cget("bg")
+    look = (bg, fg, size, bold, padding, wraplength)
+    style = "-".join(map(str, look)).replace(".", "_") + ".T" + kind.__name__
+    ttk.Style(master).configure(
+        style, background=bg, foreground=fg, font=(FONT, size, "bold" if bold else "normal"),
+        padding=padding, wraplength=wraplength,
+    )
+    return kind(master, text=text, style=style, **kw)
 
 
 def entry(master, value="", **kw) -> ttk.Entry:
@@ -89,7 +115,7 @@ def lock_editor(win: tk.Toplevel) -> Callable[[], None]:
         child = pending.pop()
         pending.extend(child.winfo_children())
         if child.winfo_class() in (
-            "Button", "TButton", "TEntry", "TCombobox", "Text", "Radiobutton", "Checkbutton",
+            "Button", "TButton", "TEntry", "TCombobox", "Text", "TRadiobutton", "TCheckbutton",
         ):
             states[child] = str(child["state"])
             child.configure(state="disabled")
@@ -178,11 +204,14 @@ def scroll_under_pointer(event):
         widget = widget.master
 
 
-def dialog(root: tk.Tk, title: str, width: int = 570) -> tk.Toplevel:
+def dialog(root: tk.Tk, title: str, width: int = 0) -> tk.Toplevel:
+    width = width or dots(root, 570)
     win = tk.Toplevel(root, bg=PAPER)
     win.title(title)
     win.transient(root)
-    win.minsize(min(width, root.winfo_screenwidth() - 50), 1)
+    win.minsize(min(width, root.winfo_screenwidth() - dots(root, 50)), 1)
+    # On a low screen the reading area shrinks, so the buttons below it stay on screen.
+    win.maxsize(root.winfo_screenwidth(), root.winfo_screenheight() - dots(root, 92))
     def close(_event=None):
         if not getattr(win, "_saving", False):
             win.destroy()
@@ -197,8 +226,9 @@ def dialog(root: tk.Tk, title: str, width: int = 570) -> tk.Toplevel:
             win.update_idletasks()
             w, h = win.winfo_reqwidth(), win.winfo_reqheight()
             screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
-            x = min(screen_w - max(w, width) - 12, root.winfo_rootx() + (root.winfo_width() - max(w, width)) // 2)
-            y = min(screen_h - h - 92, root.winfo_rooty() + (root.winfo_height() - h) // 2)
+            w = max(w, width)
+            x = min(screen_w - w - dots(root, 12), root.winfo_rootx() + (root.winfo_width() - w) // 2)
+            y = min(screen_h - h - dots(root, 92), root.winfo_rooty() + (root.winfo_height() - h) // 2)
             win.geometry(f"+{max(0, x)}+{max(0, y)}")
 
     win.after_idle(center)

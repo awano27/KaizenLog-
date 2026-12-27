@@ -21,17 +21,19 @@ from .work_ui import (
     BRAND,
     FONT,
     INK,
-    MINT,
     PAPER,
     SOFT,
     Scroller,
     button,
     dialog,
+    dots,
     entry,
     frame,
     label,
     lock_editor,
+    px,
     scroll_under_pointer,
+    toggle,
 )
 from .workspace import check_key
 
@@ -65,21 +67,20 @@ class _Picker:
         self.scopes = ([PROJECT] if task.project else []) + list(TEMPLATES)
         self.scope = PROJECT if task.project else None
 
-        scale = home.root.winfo_fpixels("1i") / 96
-        width = min(int(610 * scale), home.root.winfo_screenwidth() - 50)
+        width = min(dots(home.root, 610), home.root.winfo_screenwidth() - dots(home.root, 50))
         self.win = win = dialog(home.root, "確認例・候補", width)
         win.rowconfigure(0, weight=1)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", self.close)
         win.bind("<Control-Return>", lambda e: self.apply.invoke() if self.apply.winfo_ismapped() else None)
         win.bind("<MouseWheel>", scroll_under_pointer)
-        body = frame(win, padx=18, pady=14)
+        body = frame(win, padx=px(18), pady=px(14))
         body.grid(row=0, column=0, sticky="nsew")
         body.columnconfigure(0, weight=1)
         body.rowconfigure(3, weight=1)
         label(body, task.title, size=13, bold=True, width=1).grid(row=0, sticky="ew")
         row = frame(body)
-        row.grid(row=1, sticky="ew", pady=(10, 8))
+        row.grid(row=1, sticky="ew", pady=(px(10), px(8)))
         self.tabs = {}
         for i, (key, title) in enumerate(
             (
@@ -90,13 +91,13 @@ class _Picker:
             )
         ):
             row.columnconfigure(i, weight=1, uniform="tabs")
-            tab = button(row, title, lambda k=key: self.render(k), padx=4)
-            tab.grid(row=0, column=i, sticky="ew", padx=(0, 3))
+            tab = button(row, title, lambda k=key: self.render(k), padx=px(4))
+            tab.grid(row=0, column=i, sticky="ew", padx=(0, px(3)))
             self.tabs[key] = tab
 
         self.scope_row = frame(body)
-        self.scope_row.grid(row=2, sticky="ew", pady=(3, 6))
-        label(self.scope_row, "対象", bold=True).pack(side="left", padx=(0, 12))
+        self.scope_row.grid(row=2, sticky="ew", pady=(px(3), px(6)))
+        label(self.scope_row, "対象", bold=True).pack(side="left", padx=(0, px(12)))
         self.scope_picker = ttk.Combobox(
             self.scope_row,
             font=(FONT, 10),
@@ -113,13 +114,13 @@ class _Picker:
         else:
             self.scope_picker.set("作業種別を選んでください")
 
-        self.wrap = width - 82
+        self.wrap = width - dots(win, 82)
         self.scroll = Scroller(body)
         self.scroll.grid(row=3, sticky="nsew")
-        height = min(int(340 * scale), win.winfo_screenheight() - int(245 * scale) - 95)
+        height = min(dots(win, 340), win.winfo_screenheight() - dots(win, 340))
         self.scroll.canvas.configure(height=max(125, height))
-        self.hint = label(body, fg=SOFT, wraplength=width - 50)
-        self.hint.grid(row=4, sticky="ew", pady=(6, 10))
+        self.hint = label(body, fg=SOFT, wraplength=width - dots(win, 50))
+        self.hint.grid(row=4, sticky="ew", pady=(px(6), px(10)))
         foot = frame(body)
         foot.grid(row=5, sticky="ew")
         self.close_button = button(foot, "閉じる", self.close)
@@ -164,21 +165,18 @@ class _Picker:
         self.example_boxes = {}
         current = {check_key(c.label) for c in self.task.checks}
         for name, examples in TEMPLATES.items():
-            label(self.scroll.body, name, bold=True, fg=BRAND).pack(anchor="w", pady=(9, 2))
+            label(self.scroll.body, name, bold=True, fg=BRAND).pack(anchor="w", pady=(px(9), px(2)))
             for text in examples:
                 if text not in self.example_choices:
                     self.example_choices[text] = tk.BooleanVar(self.win)
                 exists = check_key(text) in current
-                box = tk.Checkbutton(
+                box = toggle(
                     self.scroll.body,
-                    text=text + ("　追加済み" if exists else ""),
+                    text + ("　追加済み" if exists else ""),
                     state="disabled" if exists else "normal",
-                    anchor="w",
-                    font=(FONT, 11),
+                    size=11,
+                    padding=px(3),
                     variable=self.example_choices[text],
-                    bg=PAPER,
-                    fg=INK,
-                    activebackground=MINT,
                     command=self._check_selection,
                     takefocus=not exists,
                 )
@@ -207,10 +205,10 @@ class _Picker:
     def _register(self):
         body = self.scroll.body
         if not self.task.checks:
-            label(body, "まだ確認項目がありません。", bold=True).pack(anchor="w", pady=(20, 8))
+            label(body, "まだ確認項目がありません。", bold=True).pack(anchor="w", pady=(px(20), px(8)))
             self.notice("先に「確認例」か、作業画面の「項目を追加」から確認項目を追加してください。")
             return
-        label(body, "今回の確認項目", bold=True).pack(anchor="w", pady=(12, 5))
+        label(body, "今回の確認項目", bold=True).pack(anchor="w", pady=(px(12), px(5)))
         picker = self.source_picker = ttk.Combobox(
             body,
             font=(FONT, 11),
@@ -224,7 +222,7 @@ class _Picker:
             picker.set("確認項目を選んでください")
         else:
             picker.current(self.source_index)
-        label(body, "次回の確認文", bold=True).pack(anchor="w", pady=(18, 5))
+        label(body, "次回の確認文", bold=True).pack(anchor="w", pady=(px(18), px(5)))
         self.question = entry(body, textvariable=self.text)
         self.scroll.watch(self.question).pack(fill="x")
         label(
@@ -232,7 +230,7 @@ class _Picker:
             "例　先頭ゼロが残るか\n人名・会社名・ファイル名・数字を省いて、ほかの仕事にも使える文にしてください。",
             fg=SOFT,
             wraplength=self.wrap,
-        ).pack(anchor="w", pady=8)
+        ).pack(anchor="w", pady=px(8))
         self.apply.configure(text="確認文だけを登録", state="normal")
         self.apply.pack(side="right")
         if self.scope == PROJECT:
@@ -289,7 +287,7 @@ class _Picker:
             text = "この対象に登録した候補はありません。" if managing else "今追加できる候補はありません。"
             if self.scope is None:
                 text = "上で作業種別を選ぶと、その種別の候補が表示されます。"
-            label(self.scroll.body, text, bold=True, wraplength=self.wrap).pack(anchor="w", pady=(20, 8))
+            label(self.scroll.body, text, bold=True, wraplength=self.wrap).pack(anchor="w", pady=(px(20), px(8)))
             label(
                 self.scroll.body,
                 "「次回に残す」から、今回の確認項目を別の作業で使えます。",
@@ -297,28 +295,23 @@ class _Picker:
                 wraplength=self.wrap,
             ).pack(anchor="w")
         for item in items:
-            row = frame(self.scroll.body, pady=7)
+            row = frame(self.scroll.body, pady=px(7))
             row.pack(fill="x")
             if multi:
                 if item not in self.past_choices:
                     self.past_choices[item] = tk.BooleanVar(self.win)
-                box = tk.Checkbutton(
+                box = toggle(
                     row,
-                    text=item.label,
+                    item.label,
                     variable=self.past_choices[item],
                     command=self._check_selection,
-                    anchor="w",
-                    justify="left",
-                    wraplength=self.wrap - 24,
-                    bg=PAPER,
-                    fg=INK,
-                    activebackground=MINT,
-                    font=(FONT, 10, "bold"),
+                    wraplength=self.wrap - dots(row, 24),
+                    bold=True,
                 )
-                self.scroll.watch(box, row).pack(anchor="w", pady=(0, 4))
+                self.scroll.watch(box, row).pack(anchor="w", pady=(0, px(4)))
                 self.past_boxes[item.label] = box
             else:
-                label(row, item.label, bold=True, wraplength=self.wrap).pack(anchor="w", pady=(0, 4))
+                label(row, item.label, bold=True, wraplength=self.wrap).pack(anchor="w", pady=(0, px(4)))
             actions = frame(row)
             actions.pack(anchor="w")
             if managing:
@@ -348,8 +341,8 @@ class _Picker:
             self.notice(hint)
 
     def _action(self, row, item, action, title, kind="plain"):
-        control = button(row, title, lambda: self._act(item, action), kind=kind, padx=9, pady=3)
-        self.scroll.watch(control, row.master).pack(side="left", padx=(0, 5))
+        control = button(row, title, lambda: self._act(item, action), kind=kind, padx=px(9), pady=px(3))
+        self.scroll.watch(control, row.master).pack(side="left", padx=(0, px(5)))
         self.buttons[item.label, action] = control
 
     def _accept(self, selected):
