@@ -6,9 +6,9 @@
 
 KaizenLog は Windows 向けの個人用ツールです。本人のメモだけで日誌や日報の下書きを作り、手元のフォルダーに保存できます。**AIの契約、APIキー、ActivityWatch、Obsidian は不要です。** 見積書の検算や会議資料の確認にも使えます。
 
-**[Windows 10 / 11 版をダウンロード（v1.5.0-rc5・x64）](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc5/kaizenlog-portable-windows-x64.zip)**　[変更点と配布ファイル](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc5) ・ [SHA-256](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc5/SHA256SUMS.txt)
+**[Windows 10 / 11 版をダウンロード（v1.5.0-rc6・x64）](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc6/kaizenlog-portable-windows-x64.zip)**　[変更点と配布ファイル](https://github.com/awano27/KaizenLog-/releases/tag/v1.5.0-rc6) ・ [SHA-256](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc6/SHA256SUMS.txt)
 
-RC5 はプレリリースです。確認項目を付けていない仕事も、選んだものだけ日報に載せられます。登録したばかりの作業を元に戻す操作と、書きかけの復元も加えました。[更新前の注意](#新しいホームを試す)もご確認ください。
+RC6 はプレリリースです。Windowsの表示を125%や150%などに拡大しているPCで、画面の文字がぼやける問題を直しました。作業の残し方や日報の作り方は RC5 と同じです。[更新前の注意](#新しいホームを試す)もご確認ください。
 
 ## 一行から始める
 
@@ -37,7 +37,7 @@ RC5 はプレリリースです。確認項目を付けていない仕事も、�
 
 ## 新しいホームを試す
 
-**Windows 版**は、[ZIP](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc5/kaizenlog-portable-windows-x64.zip) 全体を新しいフォルダーに展開し、展開先の PowerShell で次を実行します。Python と Tcl/Tk を同梱しています。実行ファイルと付属フォルダーは一緒に置いてください。
+**Windows 版**は、[ZIP](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc6/kaizenlog-portable-windows-x64.zip) 全体を新しいフォルダーに展開し、展開先の PowerShell で次を実行します。Python と Tcl/Tk を同梱しています。実行ファイルと付属フォルダーは一緒に置いてください。
 
 ```powershell
 .\gui\kaizenlog-home.exe --sample
@@ -53,7 +53,7 @@ python -m venv .venv
 
 `--sample` は実際の設定を読まず、一時フォルダーに架空のCSVと作業記録を作ります。体験を終えると通常は削除されます。実際の資料は入れないでください。
 
-**旧版から更新する場合**は、先に KaizenLog を閉じ、設定ファイルと保存先を隠しフォルダー `.kaizenlog` ごとバックアップします。ZIP は旧版と別のフォルダーに展開してください。RC4の作業履歴と日誌はそのまま使えます。RC5で日報に載せた仕事の行は、RC4から同じ日の日誌に反映し直すと消えます。RC3から更新する場合は、[RC4の変更点](CHANGELOG.md)もご確認ください。RC3からの再反映は、追記を守るため止まります。日誌の区切りを削除せず、RC5で更新してください。旧版を試すときは保存先のコピーを使ってください。
+**旧版から更新する場合**は、先に KaizenLog を閉じ、設定ファイルと保存先を隠しフォルダー `.kaizenlog` ごとバックアップします。ZIP は旧版と別のフォルダーに展開してください。RC4とRC5の作業履歴と日誌はそのまま使えます。RC5以降で日報に載せた仕事の行は、RC4から同じ日の日誌に反映し直すと消えます。RC3から更新する場合は、[RC4の変更点](CHANGELOG.md)もご確認ください。RC3からの再反映は、追記を守るため止まります。日誌の区切りを削除せず、RC6で更新してください。旧版を試すときは保存先のコピーを使ってください。
 
 **自分の仕事を始めるとき**は、`--sample` で開いた画面の「体験を終了」を押し、`gui\kaizenlog-home.exe` を開き直します。上の手順でソースから試した場合は `.\.venv\Scripts\kaizenlog.exe home` で起動します。初回は「自分の仕事で始める」で保存先を確認し、「この場所で始める」を押します。設定済みならその設定を使います。既存の日誌や案件履歴は「日誌・詳細」から開けます。
 
@@ -221,7 +221,7 @@ ChatGPT、Claude.ai、Gemini の会話イベントをローカルに書き出す
 
 ## Python 版と開発への参加
 
-リリース候補 v1.5.0-rc5 の [wheel](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc5/kaizenlog-1.5.0rc5-py3-none-any.whl) と [ソース ZIP](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc5/kaizenlog-source-1.5.0rc5.zip) は Python 3.11 以降向けです。pipx を使う場合はソースのルートで `pipx install .` を実行します。
+リリース候補 v1.5.0-rc6 の [wheel](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc6/kaizenlog-1.5.0rc6-py3-none-any.whl) と [ソース ZIP](https://github.com/awano27/KaizenLog-/releases/download/v1.5.0-rc6/kaizenlog-source-1.5.0rc6.zip) は Python 3.11 以降向けです。pipx を使う場合はソースのルートで `pipx install .` を実行します。
 
 「会議の前にどこで手が止まったか」「翌日、何を探し直したか」も改善の手がかりです。[Issues](https://github.com/awano27/KaizenLog-/issues) に、使用した版と OS、架空のデータでの再現手順、期待した表示と実際の表示を書いてください。実際の日誌、設定、作業用DB、顧客名やパスを含む画面は添付しないでください。
 
