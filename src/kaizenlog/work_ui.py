@@ -204,6 +204,36 @@ def scroll_under_pointer(event):
         widget = widget.master
 
 
+def modal(root: tk.Misc) -> tk.Misc | None:
+    """The window over `root` that holds the keyboard and mouse, or None."""
+    name = str(root.tk.call("grab", "current", str(root)))
+    while name:
+        try:
+            window = root.nametowidget(name).winfo_toplevel()
+        except KeyError:
+            # The list of an open drop-down holds them, and tkinter has no object for that list,
+            # so its own `grab_current` fails here. The window the list belongs to stands in.
+            name = name.rpartition(".")[0]
+        else:
+            return None if window is root else window
+    return None
+
+
+def close_list(root: tk.Misc) -> None:
+    """Close the list of a drop-down that is open, before another window takes the keyboard.
+
+    On closing, the list gives the keyboard and mouse back to whoever had them when it opened.
+    Left open, it does that as soon as it loses the keyboard, and takes them away from the new window.
+    """
+    name = str(root.tk.call("grab", "current", str(root)))
+    if name.endswith(".popdown"):
+        try:
+            root.tk.call("ttk::combobox::Unpost", name.rpartition(".")[0])
+            root.tk.call("ttk::releaseGrab", name)
+        except tk.TclError:
+            pass  # Tk's own procedures, which another version of Tk may name differently.
+
+
 def dialog(root: tk.Tk, title: str, width: int = 0) -> tk.Toplevel:
     width = width or dots(root, 570)
     win = tk.Toplevel(root, bg=PAPER)

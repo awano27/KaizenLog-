@@ -402,7 +402,7 @@ class Board:
             self._assert_current(self._latest(db, task.id), task)
             db.execute("DELETE FROM events WHERE task_id=?", (task.id,))
             linked = db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            for table in ("work_step_links", "work_suggestion_skips", "work_report_choices"):
+            for table in ("work_step_links", "work_suggestion_skips", "work_report_choices", "work_returns"):
                 if (table,) in linked:
                     db.execute(f"DELETE FROM {table} WHERE task_id=?", (task.id,))
 
