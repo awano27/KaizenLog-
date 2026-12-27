@@ -170,6 +170,7 @@ def _drop_path(shell, handle: int) -> Path:
 
 # The removal closure keeps the native callback alive until unsubclassing.
 _hooks: dict[int, Callable[[], None]] = {}
+_DROP_POLL_MS = 100
 
 
 def install_drop(
@@ -216,6 +217,7 @@ def install_drop(
         if hwnd in _hooks:
             return None
     key = id(root)
+    dropped: list[Path | str] = []
 
     def remove() -> None:
         if _hooks.get(hwnd) is remove:
@@ -223,8 +225,13 @@ def install_drop(
             if common.RemoveWindowSubclass(hwnd, proc, key):
                 _hooks.pop(hwnd, None)
 
-    def deliver(result: Path | str) -> None:
-        if _hooks.get(hwnd) is remove:
+    def deliver() -> None:
+        # Ends by itself once this registration is gone: `remove` can run inside the hook.
+        if _hooks.get(hwnd) is not remove:
+            return
+        root.after(_DROP_POLL_MS, deliver)
+        while dropped and _hooks.get(hwnd) is remove:
+            result = dropped.pop(0)
             if isinstance(result, Path):
                 on_drop(result)
             else:
@@ -237,8 +244,11 @@ def install_drop(
                 result = _drop_path(shell, wparam)
             except (OSError, ValueError) as exc:
                 result = str(exc)
-            # No file I/O, dialogs or application actions inside the native hook.
-            root.after_idle(deliver, result)
+            # Nothing of Tk in here, not even `after_idle`. Windows calls this hook while Tk
+            # is running. A Tk call made from inside it leaves Tk without Python's thread
+            # state, and the next callback ends the whole process. So the result waits for
+            # Tk's own timer. No file I/O, dialogs or application actions here either.
+            dropped.append(result)
             return 0
         if message == wm_ncdestroy:
             remove()
@@ -248,4 +258,5 @@ def install_drop(
         return None
     _hooks[hwnd] = remove
     shell.DragAcceptFiles(hwnd, True)
+    root.after(_DROP_POLL_MS, deliver)
     return remove
