@@ -10,7 +10,8 @@
 
 [general]
 timezone = "Asia/Tokyo"
-vault_dir = 'C:/develop/obsidian/2026'   # Obsidianボールトのルート
+# 要変更: <you> を自分のユーザー名に置き換え、自分のObsidianボールトのルートを指定してください
+vault_dir = 'C:/Users/<you>/Documents/Obsidian/MyVault'   # Obsidianボールトのルート
 daily_notes_dir = "01 Daily Notes"
 # 日次ノートの形式（対応値: YYYY-MM-DD / YYYYMMDD / YYYY/MM/DD）
 daily_note_format = "YYYY-MM-DD"
