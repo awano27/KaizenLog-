@@ -17,6 +17,7 @@
   kaizenlog backfill [--days N]            欠損日の日誌・統計をまとめて補完する
   kaizenlog status                         実行履歴（最終成功・直近の失敗）を表示
   kaizenlog doctor                         セットアップと環境の健全性を診断
+  kaizenlog kpi [--date YYYY-MM-DD]        北極星KPIの自己計測（読み取りのみ）
   kaizenlog morning [--date]               朝の追いつき・アクション再描画・通知
   kaizenlog today  [--date]                今日の未完了アクションを表示
   kaizenlog goal   [\"目標 @カテゴリ\"]       今日の作業目標を設定/表示
@@ -4096,6 +4097,8 @@ def build_parser(*, all_commands: bool = True) -> argparse.ArgumentParser:
     parser.add_argument("--config", help="設定ファイル（TOML）のパス")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser('now', help='今日0時から現在までを表示（書き込みなし）')
+    kp = sub.add_parser("kpi", help="北極星KPIの自己計測（読み取りのみ）")
+    kp.add_argument("--date", help="基準日 YYYY-MM-DD（省略時は今日。窓は前日まで）")
     home = sub.add_parser("home", help="日誌と毎日の振り返り画面を起動")
     from .work_cli import add_work_parser
     add_work_parser(sub)
@@ -4673,6 +4676,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .work_cli import run_work
         return run_work(cfg, args)
 
+    if args.command == "kpi":
+        from .kpi import compute_kpi, format_kpi_report
+
+        tz = ZoneInfo(cfg.timezone)
+        print(format_kpi_report(compute_kpi(cfg, _parse_date(args.date, tz))))
+        return 0
+
     from .delight_cli import dispatch
     result = dispatch(cfg, args)
     if result is not None:
@@ -4952,12 +4962,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         except Exception:
             roi_rows = None
+        from .kpi import compute_kpi, format_kpi_weekly_section
+
+        week_end = week_start + timedelta(days=6)
+        kpi_as_of = min(datetime.now(tz).date(), week_end + timedelta(days=1))
+        try:
+            kpi_sec = format_kpi_weekly_section(compute_kpi(cfg, kpi_as_of))
+        except Exception as e:
+            kpi_sec = f"## 北極星KPI（自己計測）\n\n- 計測不能（計算失敗: {type(e).__name__}）"
         body = render_weekly_context(
             cfg.stats_path,
             cfg.memory_path,
             cfg.experiments_path,
             week_start,
             roi_rows=roi_rows,
+            kpi_sec=kpi_sec,
         )
         from .delight_cli import rule_suggestions
         from .delight_views import render_weekly_story, write_weekly_story

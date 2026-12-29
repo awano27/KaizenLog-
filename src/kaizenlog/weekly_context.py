@@ -119,6 +119,7 @@ def render_weekly_context(
     week_start: date,
     *,
     roi_rows: Sequence[PromptROIRow] | None = None,
+    kpi_sec: str | None = None,
 ) -> str:
     """対象週（月曜始まり7日）の集約 Markdown。LLM 不使用。
 
@@ -468,6 +469,10 @@ def render_weekly_context(
             )
     except OSError:
         pass
+
+    # 北極星KPI（CLI が計算して渡す。読み取りのみ）
+    if kpi_sec:
+        lines.extend(["", kpi_sec, ""])
 
     # 申し送りROI（台帳空なら省略）
     try:
