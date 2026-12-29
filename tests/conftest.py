@@ -7,6 +7,14 @@ import time
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolate_local_state(tmp_path_factory, monkeypatch):
+    """Keep the developer's own ops ledger and guard state out of reach of tests."""
+    state = str(tmp_path_factory.mktemp("local-state"))
+    monkeypatch.setenv("LOCALAPPDATA", state)
+    monkeypatch.setenv("XDG_STATE_HOME", state)
+
+
 @pytest.fixture(scope="session")
 def tk_host():
     """Keep one Tcl interpreter alive across the journal and workspace tests."""
