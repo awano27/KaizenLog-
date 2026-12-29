@@ -148,6 +148,7 @@ from .experiments import (
     target_met,
     weekday_baseline,
 )
+from .effort import build_effort_report
 from .patterns import render_patterns_markdown
 from .report import render_change_table, render_markdown, summarize
 from .stats import activity_fingerprint, build_stats, load_stats, missing_days, write_stats
@@ -472,27 +473,19 @@ def cmd_generate(
     )
 
     effort_payload: dict | None = None
-    effort_cfg = getattr(cfg, "effort", None)
-    if effort_cfg is not None and bool(getattr(effort_cfg, "enabled", True)):
-        from .effort import allocate_effort, render_effort_markdown
+    # つけ先名（プロジェクト／リポジトリ名）も他の日誌出力と同じ秘匿を通す
+    effort_report = build_effort_report(
+        cfg, summary.blocks, session_spans, tz=tz, redactor=title_redactor,
+    )
+    if effort_report is not None:
+        from .effort import render_effort_markdown
         from .vault import EFFORT_MARKER
 
-        effort_report = allocate_effort(
-            summary.blocks,
-            session_spans,
-            tz=tz,
-            project_roots=list(getattr(effort_cfg, "project_roots", None) or []),
-            private_categories=list(
-                getattr(effort_cfg, "private_categories", None) or ["エンタメ"]
-            ),
-            # つけ先名（プロジェクト／リポジトリ名）も他の日誌出力と同じ秘匿を通す
-            redactor=title_redactor,
-        )
         effort_payload = effort_report.to_stats_dict()
         effort_md = render_effort_markdown(
             effort_report,
             min_display_minutes=float(
-                getattr(effort_cfg, "min_display_minutes", 1.0) or 1.0
+                getattr(cfg.effort, "min_display_minutes", 1.0) or 1.0
             ),
         )
         # Activity Log 本体とは別マーカー区間として直後に書く（後で write）

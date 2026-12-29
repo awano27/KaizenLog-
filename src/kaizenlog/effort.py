@@ -331,6 +331,30 @@ def allocate_effort(
     )
 
 
+def build_effort_report(
+    cfg: Any,
+    blocks: Sequence[Block | Mapping[str, Any]],
+    spans: Sequence[SessionSpan],
+    *,
+    tz: tzinfo | None = None,
+    redactor: Callable[[str], str] | None = None,
+) -> EffortReport | None:
+    """cfg.effort の設定から工数を配分する。無効または未設定なら None。"""
+    effort_cfg = getattr(cfg, "effort", None)
+    if effort_cfg is None or not bool(getattr(effort_cfg, "enabled", True)):
+        return None
+    return allocate_effort(
+        blocks,
+        spans,
+        tz=tz,
+        project_roots=list(getattr(effort_cfg, "project_roots", None) or []),
+        private_categories=list(
+            getattr(effort_cfg, "private_categories", None) or ["エンタメ"]
+        ),
+        redactor=redactor,
+    )
+
+
 def _primary_evidence(ev: Mapping[str, float]) -> str:
     if not ev:
         return "—"

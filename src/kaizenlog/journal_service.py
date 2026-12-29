@@ -26,6 +26,7 @@ from .focus import compute_input_stats
 from .focus import InputStats
 from .human_input import HumanDay, load_human_day
 from .memory import ID_PATTERN, humanize_action_body, load_entries, memory_lock, open_actions_in_window, render_actions_section
+from .effort import build_effort_report
 from .ops_ledger import OpsLedger
 from .report import build_session_spans, render_markdown, summarize
 from .runlog import load_runs
@@ -353,12 +354,14 @@ def _collect_source_snapshot(cfg: Config, target: date) -> _Collected:
             private_title_patterns=tuple(getattr(cfg.privacy, "private_title_patterns", ())),
             stats_history=prior,
         )
+        effort_report = build_effort_report(cfg, summary.blocks, session_spans, tz=tz, redactor=redactor)
         today_stats = build_stats(
             target, summary, ai_sessions, input_stats, activity_md=markdown,
             retry_chains=retry_chains, afk_watcher_available=afk_available,
             pricing=cfg.aiwork.pricing or None, title_redactor=redactor,
             internal_ai_sessions=internal_ai_n, loop_tax_summary=loop_tax,
             input_quality=input_quality,
+            effort=effort_report.to_stats_dict() if effort_report is not None else None,
         )
         stats_payload = json.dumps(today_stats, ensure_ascii=False, indent=1)
     except Exception as exc:
