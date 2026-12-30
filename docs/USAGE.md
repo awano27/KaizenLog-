@@ -560,6 +560,7 @@ kaizenlog prompts draft PRM-20261015-001 --project "C:\work\my-project" --write
 | `kaizenlog weekly-context [--week YYYY-Www] [--write] [--strict-write]` | 週次の集約と保存。`--strict-write` は `--write` 必須で、保存失敗を終了コード1で通知 |
 | `kaizenlog setup` | 対話式セットアップウィザード（導入の正規経路） |
 | `kaizenlog doctor` | 環境の一発診断（AW接続・LLM認証・パス等を✅/⚠️/❌で表示） |
+| `kaizenlog kpi [--date YYYY-MM-DD]` | 北極星KPIの自己計測（直近7日・28日。読み取りのみ、ファイルは変更しない。計測できない項目は理由付きで表示） |
 | `kaizenlog status` | 実行履歴の確認（最終成功・直近の失敗理由・partial） |
 | `kaizenlog backfill [--days N]` | 欠損日の日誌・統計をまとめて補完 |
 | `kaizenlog advise --dry-run` | LLMに送る内容を送信せずに確認（監査用） |

@@ -8,6 +8,7 @@ import pytest
 
 from kaizenlog.config import Config
 from kaizenlog.collector import ActivityEvent, InputObservation
+from kaizenlog.monthly import aggregate_monthly, load_month_stats
 from kaizenlog.reliability import FailureReason, QualityState
 from kaizenlog.vault import DailyNoteStore
 from kaizenlog.setup import SetupOptions
@@ -128,6 +129,49 @@ def test_public_fresh_journal_stats_report_roundtrip(tmp_path: Path, monkeypatch
     report_result = execute_report_no_llm(cfg, report_preview)
     assert report_result.status == "generated"
     assert report_result.pending_updates == ()
+
+
+def test_journal_path_stats_carry_effort(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.effort.enabled = True
+    _fixture_source(monkeypatch, cfg)
+    preview = preview_journal(cfg, date(2026, 1, 15))
+    assert execute_journal(cfg, preview).status == "generated"
+    stats = json.loads((cfg.stats_path / "2026-01-15.json").read_text(encoding="utf-8"))
+    assert stats["effort"]["total_minutes"] == 60.0
+    assert stats["effort"]["minutes"] == {"（未分類）": 60.0}
+
+
+def test_journal_path_stats_omit_effort_when_disabled(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.effort.enabled = False
+    _fixture_source(monkeypatch, cfg)
+    preview = preview_journal(cfg, date(2026, 1, 15))
+    assert execute_journal(cfg, preview).status == "generated"
+    stats = json.loads((cfg.stats_path / "2026-01-15.json").read_text(encoding="utf-8"))
+    assert "effort" not in stats
+
+
+def test_journal_preview_digest_is_deterministic_with_effort(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.effort.enabled = True
+    _fixture_source(monkeypatch, cfg)
+    first = preview_journal(cfg, date(2026, 1, 15))
+    second = preview_journal(cfg, date(2026, 1, 15))
+    assert first.snapshot.current_stats["effort"]["total_minutes"] == 60.0
+    assert first.snapshot.source_digest == second.snapshot.source_digest
+
+
+def test_journal_path_effort_is_seen_by_monthly_aggregation(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.effort.enabled = True
+    _fixture_source(monkeypatch, cfg)
+    preview = preview_journal(cfg, date(2026, 1, 15))
+    assert execute_journal(cfg, preview).status == "generated"
+    stats = load_month_stats(cfg.stats_path, 2026, 1)
+    report = aggregate_monthly(stats, [], year=2026, month=1)
+    assert report.days_without_effort == 0
+    assert report.project_minutes == {"（未分類）": 60.0}
 
 
 def test_none_ops_db_uses_jsonl_receipt(tmp_path: Path, monkeypatch):

@@ -1,0 +1,95 @@
+# Release workflow: build the sdist and wheel, check them, and optionally publish to PyPI.
+#
+# Trigger: workflow_dispatch ONLY. Tags and releases never start this workflow,
+# because release candidates are tagged often and must not publish automatically.
+#
+# Before the first publish, the repository owner must register a PyPI Trusted Publisher
+# (https://pypi.org/manage/account/publishing/) with these values:
+#   PyPI project name: kaizenlog
+#   Owner:             awano27
+#   Repository:        KaizenLog-
+#   Workflow name:     release.yml
+#   Environment name:  pypi
+#
+# To publish, run the workflow manually with publish = true on a tag ref
+# (refs/tags/vX.Y.Z...) whose version matches pyproject.toml. Otherwise the publish job is skipped.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to PyPI (only runs on a v* tag ref whose version matches pyproject.toml)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install ".[dev]"
+      - name: Build sdist and wheel
+        run: python -m build
+      - name: Check distributions
+        run: python -m twine check dist/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: ${{ inputs.publish == true && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check tag matches project version
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          pip install packaging
+          python - <<'PY'
+          import os
+          import sys
+          import tomllib
+          from packaging.version import InvalidVersion, Version
+
+          tag = os.environ["TAG_NAME"]
+          with open("pyproject.toml", "rb") as f:
+              project_version = tomllib.load(f)["project"]["version"]
+          if not tag.startswith("v"):
+              sys.exit(f"tag {tag!r} must start with 'v'")
+          try:
+              tag_version = Version(tag[1:])
+          except InvalidVersion:
+              sys.exit(f"tag {tag!r} is not a valid PEP 440 version after 'v'")
+          if tag_version != Version(project_version):
+              sys.exit(f"tag {tag!r} does not match pyproject version {project_version!r}")
+          print(f"OK: tag {tag} matches project version {project_version}")
+          PY
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

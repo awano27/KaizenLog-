@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "kaizenlog"
 version = "1.5.0rc6"
 description = "Resume interrupted work on Windows, track personal checks, and draft reports and follow-up requests locally."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "negibouzu" }]
 requires-python = ">=3.11"
 dependencies = [
@@ -15,9 +16,25 @@ dependencies = [
     "tzdata; platform_system == 'Windows'",
 ]
 keywords = ["productivity", "local-first", "checklist", "work-log", "activitywatch", "obsidian", "kaizen"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Win32 (MS Windows)",
+    "Operating System :: Microsoft :: Windows",
+    "Natural Language :: Japanese",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.urls]
+Homepage = "https://github.com/awano27/KaizenLog-"
+Repository = "https://github.com/awano27/KaizenLog-"
+Issues = "https://github.com/awano27/KaizenLog-/issues"
+Changelog = "https://github.com/awano27/KaizenLog-/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "build", "twine"]
 
 [project.scripts]
 kaizenlog = "kaizenlog.cli:main"
