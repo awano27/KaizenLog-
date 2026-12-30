@@ -26,7 +26,7 @@ from .focus import compute_input_stats
 from .focus import InputStats
 from .human_input import HumanDay, load_human_day
 from .memory import ID_PATTERN, humanize_action_body, load_entries, memory_lock, open_actions_in_window, render_actions_section
-from .effort import build_effort_report
+from .effort import build_effort_report, render_effort_markdown
 from .ops_ledger import OpsLedger
 from .report import build_session_spans, render_markdown, summarize
 from .runlog import load_runs
@@ -35,7 +35,7 @@ from .experiments import load_experiments
 from .resume import build_resume_section
 from .privacy import make_redactor
 from .nippou import generate_nippou_deterministic
-from .vault import ACTIVITY_MARKER, NIPPOU_MARKER, RESUME_MARKER, DailyNoteStore, atomic_write_text, default_frontmatter, extract_heading_section, extract_section, upsert_section
+from .vault import ACTIVITY_MARKER, EFFORT_MARKER, NIPPOU_MARKER, RESUME_MARKER, DailyNoteStore, atomic_write_text, default_frontmatter, extract_heading_section, extract_section, upsert_section
 from .file_lock import locked_read_modify_write
 from .note_paths import DailyFormat as DailyNoteFormat, resolve_daily_note
 from .setup import SetupOptions
@@ -116,6 +116,7 @@ class SourceSnapshot:
     effective_config_digest: str = ""
     prepared_intent: str | None = None
     prepared_open_actions: tuple[tuple[str, str], ...] = ()
+    effort_markdown: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +356,9 @@ def _collect_source_snapshot(cfg: Config, target: date) -> _Collected:
             stats_history=prior,
         )
         effort_report = build_effort_report(cfg, summary.blocks, session_spans, tz=tz, redactor=redactor)
+        effort_markdown = render_effort_markdown(
+            effort_report, min_display_minutes=float(cfg.effort.min_display_minutes or 1.0),
+        ) if effort_report is not None else ""
         today_stats = build_stats(
             target, summary, ai_sessions, input_stats, activity_md=markdown,
             retry_chains=retry_chains, afk_watcher_available=afk_available,
@@ -380,13 +384,14 @@ def _collect_source_snapshot(cfg: Config, target: date) -> _Collected:
         tz=tz, human_day=dict(human_days).get(target.isoformat()),
     ) or ""
     next_day = target + timedelta(days=1)
-    source_digest = _digest((events, input_quality, ai_sessions, today_stats, history, memory, runs, experiments, note_revisions, human_input_digests, source_files, markdown, resume, cfg.timezone))
+    source_digest = _digest((events, input_quality, ai_sessions, today_stats, history, memory, runs, experiments, note_revisions, human_input_digests, source_files, markdown, effort_markdown, resume, cfg.timezone))
     state = SourceState("observed", None, source_digest, datetime.now(timezone.utc))
     snapshot = SourceSnapshot(
         target, next_day, cfg.timezone, summary, input_observation, tuple(ai_sessions), today_stats, prior,
         memory, runs, experiments, tuple(note_revisions), source_digest, 0, markdown, resume,
         tuple(human_input_digests), tuple(source_files), stats_payload, input_quality, afk_available,
         f"journal-{target.isoformat()}-{source_digest[:12]}", tuple(human_days), _digest(cfg),
+        effort_markdown=effort_markdown,
     )
     return _Collected(state, snapshot)
 
@@ -405,19 +410,34 @@ def _note_bytes(cfg: Config, day: date) -> tuple[Path | None, bytes | None, str 
         return path, None, type(exc).__name__
 
 
+def _note_sections(snapshot: SourceSnapshot, target: str) -> tuple[tuple[str, str], ...]:
+    """Managed sections one note receives, in the order a new note shows them."""
+    if target == "next_day":
+        return ((RESUME_MARKER, snapshot.next_markdown),)
+    activity = (ACTIVITY_MARKER, snapshot.rendered_markdown)
+    # 工数が無効な日は既存の区間に触れない（generate の従来経路と同じ）
+    return ((EFFORT_MARKER, snapshot.effort_markdown), activity) if snapshot.effort_markdown else (activity,)
+
+
+def _upsert_sections(content: str, sections: Sequence[tuple[str, str]]) -> str:
+    for marker, body in sections:
+        content = upsert_section(content, marker, body, position="bottom")
+    return content
+
+
 def _planned(cfg: Config, snapshot: SourceSnapshot) -> tuple[tuple[PlannedUpdate, ...], tuple[Precondition, ...]]:
     updates: list[PlannedUpdate] = []
     preconditions: list[Precondition] = []
-    for target, day, region, body in (
-        ("target_day", snapshot.target_day, ACTIVITY_MARKER, getattr(snapshot, "rendered_markdown", "")),
-        ("next_day", snapshot.next_day, RESUME_MARKER, getattr(snapshot, "next_markdown", "")),
+    for target, day, region in (
+        ("target_day", snapshot.target_day, ACTIVITY_MARKER),
+        ("next_day", snapshot.next_day, RESUME_MARKER),
     ):
         path, raw, error = _note_bytes(cfg, day)
         digest = _bytes_digest(raw)
         if error:
             path = None
         base = raw.decode("utf-8") if raw is not None else default_frontmatter(day) + "\n"
-        new_text = upsert_section(base, region, body, position="bottom")
+        new_text = _upsert_sections(base, _note_sections(snapshot, target))
         new_bytes = new_text.encode("utf-8")
         updates.append(PlannedUpdate(target, path, "upsert_section", region, None, digest, _bytes_digest(new_bytes), "journal managed section", False, None, raw, new_bytes))
         preconditions.append(Precondition(target, path, "file_bytes", raw is not None, digest, None, digest, None, None, raw))
@@ -571,7 +591,7 @@ def _write_file_cas(path: Path, expected: bytes | None, new: bytes) -> None:
         atomic_write_text(path, new.decode("utf-8"), newline="")
 
 
-def _write_note_cas(cfg: Config, update: PlannedUpdate, day: date, body: str) -> None:
+def _write_note_cas(cfg: Config, update: PlannedUpdate, day: date, sections: Sequence[tuple[str, str]]) -> None:
     if update.path is None:
         raise RuntimeError(update.reason)
     store = DailyNoteStore(cfg)
@@ -579,7 +599,7 @@ def _write_note_cas(cfg: Config, update: PlannedUpdate, day: date, body: str) ->
         if path.resolve(strict=False) != update.path.resolve(strict=False):
             raise RuntimeError("daily note resolver changed after preview")
         current = content if content is not None else default_frontmatter(day) + "\n"
-        atomic_write_text(path, upsert_section(current, update.managed_region or ACTIVITY_MARKER, body, position="bottom"))
+        atomic_write_text(path, _upsert_sections(current, sections))
 
 
 OutputState = Literal["before", "after", "changed"]
@@ -749,8 +769,7 @@ def execute_journal(cfg: Config, preview: JournalPreview) -> JournalExecutionRes
                 pending.remove(update)
                 continue
             if update.action == "upsert_section":
-                body = getattr(preview.snapshot, "rendered_markdown", "") if update.target == "target_day" else getattr(preview.snapshot, "next_markdown", "")
-                _write_note_cas(cfg, update, preview.target_day if update.target == "target_day" else preview.next_day, body)
+                _write_note_cas(cfg, update, preview.target_day if update.target == "target_day" else preview.next_day, _note_sections(preview.snapshot, update.target))
             elif update.action == "replace_json":
                 assert update.path is not None and update.new_bytes is not None
                 _write_file_cas(update.path, update.expected_bytes, update.new_bytes)
@@ -1039,7 +1058,7 @@ def execute_report_no_llm(cfg: Config, preview: ReportPreview) -> ReportExecutio
         return ReportExecutionResult("failed", preview.target_day, None, (), (), (), 0, "no planned report update", False)
     try:
         update = preview.planned_updates[0]
-        _write_note_cas(cfg, update, preview.target_day, preview.snapshot.rendered_markdown)
+        _write_note_cas(cfg, update, preview.target_day, ((NIPPOU_MARKER, preview.snapshot.rendered_markdown),))
         path = update.path
     except Exception as exc:
         return ReportExecutionResult("failed", preview.target_day, None, (), preview.planned_updates, (), 0, type(exc).__name__, True)
