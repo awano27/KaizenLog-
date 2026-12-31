@@ -123,9 +123,12 @@ class DesktopLink:
         close_list(self.root)
         if not home.board or home.sample:
             self.show()
-        elif self.quick:
+        elif self.quick and self.quick.state != "saved":
             self.quick.focus()
         else:
+            if self.quick:
+                # It only confirms the last memo and takes no more text. The user wants to write the next one.
+                self.quick.close()
             self.quick = QuickNote(self, window)
 
     def announce(self, tasks: list[Task]):
@@ -275,16 +278,18 @@ class QuickNote:
         self._enter("saving")
         self._say("保存しています…", SOFT)
 
-        def write() -> bool:
-            """Whether the return time was left out, although the job itself is saved."""
+        def write():
+            """The saved job, its return time, and whether that time was left out although the job is saved."""
             # The same id on a retry finds the job already saved instead of adding a second one.
             task = board.create(text, task_id=self.intent)
-            if preset >= 0:
-                try:
-                    work_return.choose(board, task, work_return.presets(board.now())[preset][1])
-                except Exception:  # noqa: BLE001 - the job is saved, whatever stopped the time
-                    return True
-            return False
+            if preset < 0:
+                return task, None, False
+            try:
+                at = work_return.presets(board.now())[preset][1]
+                work_return.choose(board, task, at)
+            except Exception:  # noqa: BLE001 - the job is saved, whatever stopped the time
+                return task, None, True
+            return task, at, False
 
         future = self.home.executor.submit(write)
 
@@ -301,7 +306,10 @@ class QuickNote:
                 self.focus()
                 return
             self._enter("saved")
-            if future.result():
+            task, at, left_out = future.result()
+            if at:
+                self.home.expect_return(task, at)
+            if left_out:
                 # The job exists now. Saving again would add it twice, so stay open only to say this.
                 self._say("作業は保存しました。戻る時刻だけ付けられませんでした。ホームで付け直せます。", ALERT)
                 self.close_button.configure(state="normal")

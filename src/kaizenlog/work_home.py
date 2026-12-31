@@ -970,6 +970,12 @@ class WorkHome:
         if news:
             self.announce(news)
 
+    def expect_return(self, task: Task, at: datetime):
+        """Watch a time saved outside the list. Behind the journal or an editor the list is not read again."""
+        if all(known.id != task.id for known in self.tasks):
+            self.tasks = (*self.tasks, task)
+        self._returns = {**self._returns, task.id: at}
+
     def announce(self, tasks: list[Task]):
         rest = f"　ほか{len(tasks) - 1}件" if len(tasks) > 1 else ""
         self.feedback(f"戻る時刻です。「{_short(tasks[0].title, 40)}」{rest}")

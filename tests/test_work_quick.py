@@ -146,6 +146,40 @@ def test_note_is_saved_with_a_return_time_without_moving_the_selection(linked):
     assert list(work_return.load(home.board)) == [home.tasks[0].id]
 
 
+@pytest.mark.parametrize("behind", ["journal", "editor"])
+def test_return_time_of_a_note_is_announced_while_the_list_is_covered(linked, behind):
+    _, home, link = linked
+    if behind == "journal":
+        home.show_details()
+    else:
+        link.settings()
+    _event(link, "quick")
+    _save_note(home, link, "折り返しの電話", preset=1)
+    real = home.board.now
+    home.board.now = lambda: real() + timedelta(hours=2)
+    home._watch_returns()
+    home._watch_returns()
+    assert [text for _, text in link.desktop.notices] == ["「折り返しの電話」"]
+
+
+def test_shortcut_right_after_saving_opens_the_next_note(linked, monkeypatch):
+    _, home, link = linked
+    monkeypatch.setattr(work_quick, "_CONFIRM_MS", 60_000)
+    _event(link, "quick")
+    first = link.quick
+    first.memo.insert(0, "一件目")
+    first.save_button.invoke()
+    _until(home, lambda: first.state == "saved")
+    _event(link, "quick")
+    assert link.quick is not first and not first.win.winfo_exists()
+    assert link.quick.state == "typing" and link.quick.memo.get() == ""
+    second = link.quick
+    second.memo.insert(0, "二件目")
+    second.save_button.invoke()
+    _until(home, lambda: second.state == "saved")
+    assert {task.title for task in home.board.tasks()} == {"一件目", "二件目"}
+
+
 def test_note_keeps_text_after_closing_and_after_a_failure(linked, monkeypatch):
     _, home, link = linked
     _event(link, "quick")
