@@ -17,6 +17,7 @@
   kaizenlog backfill [--days N]            欠損日の日誌・統計をまとめて補完する
   kaizenlog status                         実行履歴（最終成功・直近の失敗）を表示
   kaizenlog doctor                         セットアップと環境の健全性を診断
+  kaizenlog kpi [--date YYYY-MM-DD]        北極星KPIの自己計測（読み取りのみ）
   kaizenlog morning [--date]               朝の追いつき・アクション再描画・通知
   kaizenlog today  [--date]                今日の未完了アクションを表示
   kaizenlog goal   [\"目標 @カテゴリ\"]       今日の作業目標を設定/表示
@@ -148,6 +149,7 @@ from .experiments import (
     target_met,
     weekday_baseline,
 )
+from .effort import build_effort_report
 from .patterns import render_patterns_markdown
 from .report import render_change_table, render_markdown, summarize
 from .stats import activity_fingerprint, build_stats, load_stats, missing_days, write_stats
@@ -472,27 +474,19 @@ def cmd_generate(
     )
 
     effort_payload: dict | None = None
-    effort_cfg = getattr(cfg, "effort", None)
-    if effort_cfg is not None and bool(getattr(effort_cfg, "enabled", True)):
-        from .effort import allocate_effort, render_effort_markdown
+    # つけ先名（プロジェクト／リポジトリ名）も他の日誌出力と同じ秘匿を通す
+    effort_report = build_effort_report(
+        cfg, summary.blocks, session_spans, tz=tz, redactor=title_redactor,
+    )
+    if effort_report is not None:
+        from .effort import render_effort_markdown
         from .vault import EFFORT_MARKER
 
-        effort_report = allocate_effort(
-            summary.blocks,
-            session_spans,
-            tz=tz,
-            project_roots=list(getattr(effort_cfg, "project_roots", None) or []),
-            private_categories=list(
-                getattr(effort_cfg, "private_categories", None) or ["エンタメ"]
-            ),
-            # つけ先名（プロジェクト／リポジトリ名）も他の日誌出力と同じ秘匿を通す
-            redactor=title_redactor,
-        )
         effort_payload = effort_report.to_stats_dict()
         effort_md = render_effort_markdown(
             effort_report,
             min_display_minutes=float(
-                getattr(effort_cfg, "min_display_minutes", 1.0) or 1.0
+                getattr(cfg.effort, "min_display_minutes", 1.0) or 1.0
             ),
         )
         # Activity Log 本体とは別マーカー区間として直後に書く（後で write）
@@ -4103,6 +4097,8 @@ def build_parser(*, all_commands: bool = True) -> argparse.ArgumentParser:
     parser.add_argument("--config", help="設定ファイル（TOML）のパス")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser('now', help='今日0時から現在までを表示（書き込みなし）')
+    kp = sub.add_parser("kpi", help="北極星KPIの自己計測（読み取りのみ）")
+    kp.add_argument("--date", help="基準日 YYYY-MM-DD（省略時は今日。窓は前日まで）")
     home = sub.add_parser("home", help="日誌と毎日の振り返り画面を起動")
     from .work_cli import add_work_parser
     add_work_parser(sub)
@@ -4680,6 +4676,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .work_cli import run_work
         return run_work(cfg, args)
 
+    if args.command == "kpi":
+        from .kpi import compute_kpi, format_kpi_report
+
+        tz = ZoneInfo(cfg.timezone)
+        print(format_kpi_report(compute_kpi(cfg, _parse_date(args.date, tz))))
+        return 0
+
     from .delight_cli import dispatch
     result = dispatch(cfg, args)
     if result is not None:
@@ -4959,12 +4962,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         except Exception:
             roi_rows = None
+        from .kpi import compute_kpi, format_kpi_weekly_section
+
+        week_end = week_start + timedelta(days=6)
+        kpi_as_of = min(datetime.now(tz).date(), week_end + timedelta(days=1))
+        try:
+            kpi_sec = format_kpi_weekly_section(compute_kpi(cfg, kpi_as_of))
+        except Exception as e:
+            kpi_sec = f"## 北極星KPI（自己計測）\n\n- 計測不能（計算失敗: {type(e).__name__}）"
         body = render_weekly_context(
             cfg.stats_path,
             cfg.memory_path,
             cfg.experiments_path,
             week_start,
             roi_rows=roi_rows,
+            kpi_sec=kpi_sec,
         )
         from .delight_cli import rule_suggestions
         from .delight_views import render_weekly_story, write_weekly_story

@@ -43,6 +43,7 @@ def _isolate_guard_state(tmp_path_factory, monkeypatch):
 
 def test_c1_import_lightness():
     """subprocess で import kaizenlog.guard 後の sys.modules を検査。"""
+    import os
     import subprocess
 
     code = r"""
@@ -54,11 +55,18 @@ leaked = sorted(forbidden & mods)
 print("LEAKED:" + ",".join(leaked))
 sys.exit(1 if leaked else 0)
 """
+    # 未インストールの interpreter でも repo の src から import できるようにする
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (src_dir, env.get("PYTHONPATH", "")) if p
+    )
     r = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
         timeout=30,
+        env=env,
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert "LEAKED:" in r.stdout

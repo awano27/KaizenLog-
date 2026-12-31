@@ -640,7 +640,12 @@ class HomeController:
         )
 
     def execute_journal(self, preview: JournalPreview) -> None:
-        if not self._require_ready() or not self.view.ask_confirmation("日誌を作る", self._preview_confirmation("日誌を生成", preview)):
+        if not self._require_ready():
+            return
+        if getattr(preview, "status", None) == "conflict":
+            self.view.show_error(getattr(preview, "reason", None) or "この予定は保存できません。")
+            return
+        if not self.view.ask_confirmation("日誌を作る", self._preview_confirmation("日誌を生成", preview)):
             return
         assert self.cfg is not None
         self._submit("journal_execute", lambda: self.journal.execute_journal(self.cfg, preview))
@@ -765,7 +770,14 @@ class HomeView:
         "stale": "表示が古いため未反映",
         "failed": "失敗",
         "invalid": "入力不正",
+        "ready": "予定を作成（未保存）",
+        "no_records": "記録がありません",
+        "unavailable": "取得できません",
+        "opened": "開きました",
     }
+
+    # These operations write their own status text.
+    _OWN_STATUS = frozenset({"load", "aw_refresh", "work", "post_save_refresh", "correction_targets"})
 
     def __init__(self, root: object | None, *, controller: HomeController | None = None) -> None:
         self.root = root
@@ -1640,6 +1652,9 @@ class HomeView:
                 details = self._result_details(result.payload, operation=result.operation)
                 feedback = f"処理結果: {label}" + ("\n" + "\n".join(details) if details else "")
                 self._result_feedback = feedback
+                if self._pending == result.operation and result.operation not in self._OWN_STATUS and hasattr(self, "status_label"):
+                    reason = getattr(result.payload, "reason", None) or getattr(result.payload, "error", None)
+                    self.status_label.configure(text=f"状態: {label}" + (f"　{reason}" if reason else ""))
                 self._set_text(self._text + f"\n\n{feedback}")
 
     def _result_details(self, payload: object, *, operation: str | None = None) -> list[str]:
@@ -1741,7 +1756,8 @@ class HomeView:
         if snapshot is not None:
             rendered = getattr(snapshot, "rendered_markdown", None)
             if rendered:
-                lines.extend(("生成予定本文:", str(rendered)))
+                effort = getattr(snapshot, "effort_markdown", None)
+                lines.extend(("生成予定本文:", *([str(effort)] if effort else []), str(rendered)))
         planned = getattr(payload, "planned_updates", None)
         if planned:
             planned_rows = []

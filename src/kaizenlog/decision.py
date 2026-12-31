@@ -229,6 +229,16 @@ def _has_user_decision_marks(section: str) -> bool:
     return False
 
 
+def section_asks_user(section: str) -> bool:
+    """本人が答える欄（チェックボックス）があるか。判定表示だけのカードは False。"""
+    return any(_CHECKBOX_RE.match(line) for line in section.splitlines())
+
+
+def section_has_user_marks(section: str) -> bool:
+    """決算カード区間に本人の記入があるか（KPI 等の公開入口）。"""
+    return _has_user_decision_marks(section)
+
+
 def parse_decision_choice(
     section: str | None,
 ) -> dict[str, Any] | None:
