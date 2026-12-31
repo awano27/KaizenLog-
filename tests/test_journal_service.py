@@ -215,6 +215,36 @@ def test_journal_leaves_effort_section_alone_when_disabled(tmp_path: Path, monke
     assert path.read_text(encoding="utf-8").startswith(section)
 
 
+@pytest.mark.parametrize(
+    ("target", "marker", "heading"),
+    [("target_day", "kaizenlog:activity", "### 🧠 AI作業の質"), ("next_day", "kaizenlog:resume", "### git の状態")],
+)
+def test_journal_refuses_to_drop_headings_of_a_fuller_note(tmp_path: Path, monkeypatch, target, marker, heading):
+    cfg = _cfg(tmp_path)
+    _fixture_source(monkeypatch, cfg)
+    path = next(u.path for u in preview_journal(cfg, date(2026, 1, 15)).planned_updates if u.target == target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    before = f"<!-- {marker}:start -->\r\n{heading}\r\n\r\n残す内容\r\n<!-- {marker}:end -->\r\n".encode("utf-8")
+    path.write_bytes(before)
+    preview = preview_journal(cfg, date(2026, 1, 15))
+    assert preview.status == "conflict"
+    assert heading.lstrip("# ") in preview.reason
+    assert "kaizenlog generate --date 2026-01-15" in preview.reason
+    result = execute_journal(cfg, preview)
+    assert (result.status, result.error) == ("conflict", preview.reason)
+    assert path.read_bytes() == before
+    assert not (cfg.stats_path / "2026-01-15.json").exists()
+
+
+def test_journal_can_be_regenerated_over_its_own_note(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    _fixture_source(monkeypatch, cfg)
+    assert execute_journal(cfg, preview_journal(cfg, date(2026, 1, 15))).status == "generated"
+    again = preview_journal(cfg, date(2026, 1, 15))
+    assert again.status == "ready"
+    assert execute_journal(cfg, again).status == "generated"
+
+
 def test_none_ops_db_uses_jsonl_receipt(tmp_path: Path, monkeypatch):
     cfg = _cfg(tmp_path)
     cfg.ops_db_path = None

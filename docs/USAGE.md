@@ -576,6 +576,7 @@ kaizenlog prompts draft PRM-20261015-001 --project "C:\work\my-project" --write
 kaizenlog home --date YYYY-MM-DD --config PATH
 
 # 日誌だけを対象日に作る。過去日の追いつき・retro-advise・LLM/provider探索なし
+# 通常の generate で作った日誌は「AI作業の質」などが消えるため上書きせず、理由を表示して終了コード1で止まる
 kaizenlog generate --date YYYY-MM-DD --skip-catch-up
 
 # 設定後に今日の日誌まで作るときは、明示オプションを付ける
