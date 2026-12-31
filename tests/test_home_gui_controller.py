@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 import kaizenlog.home_gui as home_gui
@@ -38,6 +39,13 @@ def _snapshot(day: date = DAY) -> HomeSnapshot:
         measurements=LiveMeasurementSnapshot({}, "unknown", None, "activitywatch", "未更新"),
         recovery=RecoverySnapshot("none", None, None, None, None),
     )
+
+
+@pytest.fixture(autouse=True)
+def own_instance(monkeypatch, tmp_path):
+    """Never talk to a home that the developer has open."""
+    key = uuid4().hex
+    monkeypatch.setattr("kaizenlog.home_gui.instance_key", lambda config: key)
 
 
 class FakeQueue(ResultQueue):

@@ -1,6 +1,11 @@
 """Synthetic document references only. Never launch an associated application."""
 
+import ctypes
 import os
+import subprocess
+import sys
+import time
+from ctypes import wintypes as wt
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -197,44 +202,117 @@ def test_drop_reads_one_unicode_path_and_releases_shell_handle(tmp_path):
     assert finished == [233, 233]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows native callback ABI")
-def test_drag_hook_dispatches_on_tk_and_unhooks_exact_registration(tmp_path, monkeypatch):
-    from unittest.mock import Mock
+windows = pytest.mark.skipif(os.name != "nt", reason="uses real Windows messages")
 
-    window = 0x1A343400
-    user, shell, common = Mock(), Mock(), Mock()
-    dlls = {"user32": user, "shell32": shell, "comctl32": common}
-    monkeypatch.setattr(files.ctypes, "WinDLL", dlls.__getitem__)
-    user.GetAncestor.return_value = window
-    common.SetWindowSubclass.return_value = common.RemoveWindowSubclass.return_value = True
-    common.DefSubclassProc.return_value = 7
-    root = Mock()
-    root.winfo_id.return_value = 101
-    calls, queued = [], []
-    root.after_idle.side_effect = lambda func, value: queued.append(lambda: func(value))
-    path = tmp_path / "work.csv"
-    monkeypatch.setattr(files, "_drop_path", lambda *_: path)
 
-    first = files.install_drop(root, calls.append, calls.append)
-    user.GetAncestor.assert_called_once_with(101, 2)
-    shell.DragAcceptFiles.assert_called_once_with(window, True)
-    proc = common.SetWindowSubclass.call_args.args[1]
-    assert proc(window, 0x0233, 123, 0, id(root), 0) == 0
-    assert not calls
-    queued.pop()()
-    assert calls == [path]
+def _window_of(root):
+    user = ctypes.WinDLL("user32")
+    user.GetAncestor.restype, user.GetAncestor.argtypes = wt.HWND, (wt.HWND, wt.UINT)
+    root.update_idletasks()
+    return user.GetAncestor(root.winfo_id(), 2)
 
-    assert proc(window, 0x0233, 456, 0, id(root), 0) == 0
-    second = files.install_drop(root, calls.append, calls.append)
-    first()
-    queued.pop()()  # stale event from the first registration
-    assert calls == [path]
-    common.RemoveWindowSubclass.assert_called_once_with(window, proc, id(root))
-    on_message = common.SetWindowSubclass.call_args.args[1]
-    assert on_message(window, 0x0082, 0, 0, id(root), 0) == 7
-    second()
-    assert common.RemoveWindowSubclass.call_count == 2
-    assert window not in files._hooks
+
+def _send_drop(root, path, *, queued):
+    """Give the window a list of dropped files, built the way Windows builds it."""
+    user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    kernel.GlobalAlloc.restype = kernel.GlobalLock.restype = ctypes.c_void_p
+    kernel.GlobalAlloc.argtypes = (wt.UINT, ctypes.c_size_t)
+    kernel.GlobalLock.argtypes = kernel.GlobalUnlock.argtypes = (ctypes.c_void_p,)
+    names = (str(path) + "\0\0").encode("utf-16-le")
+    block = kernel.GlobalAlloc(0x42, 20 + len(names))
+    start = kernel.GlobalLock(block)
+    ctypes.memmove(start, (ctypes.c_uint32 * 5)(20, 0, 0, 0, 1), 20)
+    ctypes.memmove(start + 20, names, len(names))
+    kernel.GlobalUnlock(block)
+    deliver = user.PostMessageW if queued else user.SendMessageW
+    deliver.argtypes = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+    deliver(_window_of(root), 0x0233, block, 0)
+
+
+def _drop_inside_the_event_loop(path):
+    """Run in a process of its own: the old hook ended the process here, and that would end pytest too."""
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.geometry("220x90+60+60")
+    root.update()
+    got = []
+    assert files.install_drop(root, got.append, got.append)
+    # Queued, so the hook runs while Tk's own loop is in control, as with a drop by the user.
+    _send_drop(root, path, queued=True)
+    limit = time.monotonic() + 6
+
+    def watch():
+        if got or time.monotonic() > limit:
+            root.destroy()
+        else:
+            root.after(20, watch)
+
+    root.after(20, watch)
+    root.mainloop()
+    print("dropped:", got[0] if got else None)
+
+
+@windows
+def test_drop_by_the_user_does_not_end_the_app(tmp_path):
+    path = tmp_path / "会議の続き.csv"
+    path.write_text("x", encoding="utf-8")
+    source, tests = Path(files.__file__).parents[1], Path(__file__).parents[1]
+    script = (
+        "import sys; sys.path[:0] = sys.argv[1:3]; sys.stdout.reconfigure(encoding='utf-8');"
+        "from tests.test_work_files import _drop_inside_the_event_loop as run; run(sys.argv[3])"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(source), str(tests), str(path)],
+        capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+    )
+    assert done.returncode == 0, done.stderr[-600:]
+    assert done.stdout.strip() == f"dropped: {path}"
+
+
+@windows
+def test_drop_waits_for_tk_and_an_ended_registration_delivers_nothing(tk_window, tmp_path):
+    def spin(expected=None):
+        """Until the calls are as expected. With nothing expected, long enough to see that nothing comes."""
+        limit = time.monotonic() + (0.4 if expected is None else 8)
+        while time.monotonic() < limit and calls != expected:
+            tk_window.update()
+            time.sleep(0.01)
+
+    user = ctypes.WinDLL("user32")
+    user.GetWindowLongPtrW.restype, user.GetWindowLongPtrW.argtypes = ctypes.c_ssize_t, (wt.HWND, ctypes.c_int)
+    accepts = lambda: bool(user.GetWindowLongPtrW(_window_of(tk_window), -20) & 0x10)  # noqa: E731
+    first, second = tmp_path / "先.csv", tmp_path / "後.csv"
+    calls = []
+    remove = files.install_drop(tk_window, calls.append, calls.append)
+    assert remove and accepts()
+    _send_drop(tk_window, first, queued=False)
+    assert not calls  # nothing of the app runs inside the hook
+    spin([first])
+    assert calls == [first]
+    _send_drop(tk_window, second, queued=False)
+    again = files.install_drop(tk_window, calls.append, calls.append)
+    spin()
+    assert calls == [first] and accepts()  # the drop belonged to the registration that was replaced
+    _send_drop(tk_window, second, queued=False)
+    spin([first, second])
+    assert calls == [first, second]
+    remove()
+    assert accepts()  # a removal function of an older registration leaves the current one alone
+    again()
+    assert not accepts() and _window_of(tk_window) not in files._hooks
+
+    def once(path):
+        calls.append(path)
+        last()
+
+    # A callback that ends the registration also ends what was dropped together with it.
+    last = files.install_drop(tk_window, once, calls.append)
+    _send_drop(tk_window, second, queued=False)
+    _send_drop(tk_window, first, queued=False)
+    spin([first, second, second])
+    spin()
+    assert calls == [first, second, second] and not accepts()
 
 
 def test_mid_read_change_is_not_saved(tmp_path, monkeypatch):

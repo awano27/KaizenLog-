@@ -25,7 +25,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from . import home_service, journal_service, prompt_draft
-from .config import Config, find_config_file, load_config
+from .config import Config, default_config_path, find_config_file, load_config
 from .home_service import (
     HomeSnapshot,
     KznCompletionResult,
@@ -34,7 +34,9 @@ from .home_service import (
 from .human_input import HumanOperation
 from .work_service import WorkResult, finish_operation, resume_operation
 from .work_history import WorkItem
+from .work_desktop import Desktop, enter, instance_key, leave
 from .work_home import WorkHome
+from .work_quick import DesktopLink
 from .work_ui import px
 from .journal_service import (
     JournalExecutionResult,
@@ -895,7 +897,7 @@ class HomeView:
         self._correction_button = ttk.Button(overview, text="訂正を保存", command=self._on_correction)
         self._correction_button.grid(row=7, column=3, sticky="w")
 
-        ttk.Label(overview, text="取消対象操作ID").grid(row=8, column=0, sticky="w")
+        ttk.Label(overview, text="取り消す本人入力").grid(row=8, column=0, sticky="w")
         self.cancel_combo = ttk.Combobox(overview, state="readonly", width=62, values=())
         self.cancel_combo.grid(row=8, column=1, columnspan=2, sticky="ew")
         self._cancel_human_button = ttk.Button(overview, text="本人入力を取消", command=self._on_cancel_human)
@@ -903,12 +905,12 @@ class HomeView:
         self._project_button = ttk.Button(overview, text="日誌へ再反映", command=self._on_project_human)
         self._project_button.grid(row=9, column=3, sticky="w")
 
-        ttk.Label(outputs, text="依頼文草案 PRM-ID").grid(row=0, column=0, sticky="w")
+        ttk.Label(outputs, text="草案にする候補（PRM-…）").grid(row=0, column=0, sticky="w")
         self.prm_entry = ttk.Entry(outputs, width=28)
         self.prm_entry.grid(row=0, column=1, sticky="w")
         self.project_path_entry = ttk.Entry(outputs, width=38)
         self.project_path_entry.grid(row=0, column=2, sticky="w")
-        self._draft_force_button = ttk.Checkbutton(outputs, text="force", command=self._toggle_force_draft)
+        self._draft_force_button = ttk.Checkbutton(outputs, text="既存の草案を上書き", command=self._toggle_force_draft)
         self._draft_force_button.grid(row=1, column=2, sticky="w")
         self._draft_preview_button = ttk.Button(outputs, text="草案プレビュー", command=lambda: self._on_draft(False))
         self._draft_preview_button.grid(row=1, column=0, sticky="w")
@@ -1178,6 +1180,8 @@ class HomeView:
             self.controller.load(day)
 
     def on_close(self) -> None:
+        if self.workspace is not None and self.workspace.link and self.workspace.link.hide():
+            return
         if self.workspace is not None and not self.workspace.confirm_close():
             return
         if self.controller is not None:
@@ -1901,6 +1905,12 @@ def _use_display_resolution() -> None:
             pass
 
 
+def _leave_desktop(desktop: Desktop | None, lock: int | None) -> None:
+    if desktop is not None:
+        desktop.close()
+    leave(lock)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Launch the Home surface with real service ports and delayed activation."""
 
@@ -1919,9 +1929,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         config_error = exc
 
     _use_display_resolution()
+    lock: int | None = None
+    desktop: Desktop | None = None
+    # A sample or an explicit date asks for a window of its own.
+    if sys.platform == "win32" and not args.sample and args.date is None and config_error is None:
+        key = instance_key(config_path or default_config_path())
+        lock = enter(key)
+        if lock is None:
+            return 0
+        helper = Desktop(key)
+        desktop = helper if helper.start() else None
     try:
         root = tk.Tk()
     except Exception:
+        _leave_desktop(desktop, lock)
         return 1
 
     executor: ThreadPoolExecutor | None = None
@@ -1996,6 +2017,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             view.show_setup_entry()
         else:
             schedule_activation(config_path)
+        workspace = getattr(view, "workspace", None)
+        if desktop is not None and workspace is not None:
+            # Opening the app again after fixing broken settings has to read them again.
+            workspace.link = DesktopLink(
+                workspace, desktop,
+                lambda: schedule_activation(config_path) if config_path and not activated else None,
+            )
 
         try:
             root.mainloop()
@@ -2024,6 +2052,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 executor.shutdown(wait=False, cancel_futures=True)
             except Exception:
                 result_code = 1
+        _leave_desktop(desktop, lock)
     return result_code
 
 

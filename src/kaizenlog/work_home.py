@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
-from . import work_files, work_sample, work_unsaved
+from . import work_files, work_return, work_sample, work_unsaved
 from .config import Config, LLMConfig, default_config_path
 from .work_drafts import CURRENT, make_drafts, snapshot
-from .work_forms import DRAFT_NAMES, CheckEditor, DraftEditor, StepPicker
+from .work_forms import DRAFT_NAMES, CheckEditor, DraftEditor, ReturnPicker, StepPicker
 from .work_steps import previous_steps
 from .work_suggestions import suggestion_count
 from .work_ui import (
@@ -35,13 +36,16 @@ from .work_ui import (
     frame,
     label,
     lock_editor,
+    modal,
     px,
     scroll_under_pointer,
 )
+from .work_quick import DesktopLink
 from .work_unsaved import Unsaved
 from .workspace import VERDICTS, Board, Task, setup_local
 
 _PAGE_SIZE = 12
+_RETURN_CHECK_MS = 10_000
 
 
 def _matches(task: Task, query: str) -> bool:
@@ -111,6 +115,12 @@ class WorkHome:
         self._listed = False
         self._load_id = ""
         self._pending = None
+        self._return_timer = None
+        self._returns: dict[str, datetime] = {}
+        self._due: dict[str, datetime] = {}
+        self._announced: dict[str, datetime] | None = None
+        self._group: list[Task] = []
+        self.link: DesktopLink | None = None
         self._details_visible = False
         self._shell = frame(root, BASE)
         self.details.grid_remove()
@@ -136,7 +146,9 @@ class WorkHome:
     def _on_destroy(self, event):
         if event.widget is self.root:
             self._stop_drop()
-            for timer in (self._pending, self._keep_timer):
+            if self.link:
+                self.link.stop()
+            for timer in (self._pending, self._keep_timer, self._return_timer):
                 if timer is not None:
                     self.root.after_cancel(timer)
             if self.sample:
@@ -247,7 +259,11 @@ class WorkHome:
 
     def confirm_close(self) -> bool:
         reason = self._keep_typed()
-        return not (reason and self._typed()) or messagebox.askyesno(
+        if not (reason and self._typed()):
+            return True
+        if self.link:
+            self.link.show()
+        return messagebox.askyesno(
             "書きかけを残せません",
             f"{reason}\n\n入力中の文を破棄して閉じますか？",
             default="no",
@@ -459,12 +475,12 @@ class WorkHome:
             and self.tasks
             and (any(task.target for task in self.tasks) or self.view.day != self.board.now().date())
             and not self._details_visible
-            and not self.root.grab_current()
+            and not modal(self.root)
         ):
             self._reload(automatic=True)
 
     def _focus_input(self, name):
-        if self._details_visible or not self.board or self.root.grab_current():
+        if self._details_visible or not self.board or modal(self.root):
             return
         field = getattr(self, name, None)
         if field is not None and field.winfo_exists():
@@ -474,7 +490,7 @@ class WorkHome:
             return "break"
 
     def _resume_shortcut(self, event=None):
-        if self._details_visible or not self.board or self.root.grab_current() or not self.selected:
+        if self._details_visible or not self.board or modal(self.root) or not self.selected:
             return
         # Repeating this key must never toggle an active job back to paused.
         if self.selected.status == "paused":
@@ -484,7 +500,7 @@ class WorkHome:
         return "break"
 
     def _reload(self, event=None, *, automatic=False):
-        if not self.board or self._details_visible or self.root.grab_current():
+        if not self.board or self._details_visible or modal(self.root):
             return
         if self.busy or self._prompting:
             self._reload_pending = True
@@ -554,6 +570,7 @@ class WorkHome:
         self.selected = None
         self.tasks = ()
         self._listed = False
+        self._announced = None
         self._kept = Unsaved() if self.sample else work_unsaved.load(self.board)
         self._pause_notes = dict(self._kept.next_steps)
         self._check_notes = dict(self._kept.checks)
@@ -575,6 +592,12 @@ class WorkHome:
             self.detail_button = button(self.header, "日誌・詳細", self.show_details, kind="header")
             self.detail_button.pack(side="right")
             button(self.header, "保存先", self.location, kind="header").pack(side="right")
+            if self.link:
+                self.desktop_button = button(self.header, "呼び出し・通知", self.link.settings, kind="header")
+                self.desktop_button.pack(side="right")
+        self.review_button = button(self.header, "振り返り", self.show_review, kind="header")
+        self.review_button.pack(side="right")
+        trouble = self.link.start() if self.link else ""
         self.content.columnconfigure(0, weight=1)
         self.content.rowconfigure(1, weight=1)
         capture = frame(self.content, PAPER, padx=px(18), pady=px(9))
@@ -659,7 +682,7 @@ class WorkHome:
         self.content.bind("<Configure>", self._fit_home)
         self._fit_home()
         self.memo.insert(0, self._kept.memo)
-        self.refresh(message="前回の書きかけを戻しました。" if self._kept else "")
+        self.refresh(message=trouble or ("前回の書きかけを戻しました。" if self._kept else ""))
         self.memo.focus_set()
 
     def _fit_home(self, event=None):
@@ -712,7 +735,7 @@ class WorkHome:
             self.capture(Path(path))
 
     def drop(self, path: Path):
-        if self.root.grab_current():
+        if modal(self.root):
             self.feedback("編集画面を閉じてから、もう一度ドロップしてください。", error=True)
             return
         self.capture(path)
@@ -784,8 +807,8 @@ class WorkHome:
             self._query = self.find_entry.get().strip().casefold()
             self.refresh("")
 
-    def refresh(self, selected_id=None, message="", *, focus_next=False, automatic=False):
-        if self._wait_for_read(lambda: self.refresh(selected_id, message, focus_next=focus_next)):
+    def refresh(self, selected_id=None, message="", *, focus_next=False, automatic=False, focus=""):
+        if self._wait_for_read(lambda: self.refresh(selected_id, message, focus_next=focus_next, focus=focus)):
             return
         self._reload_pending = False
         self._auto_read = automatic
@@ -799,20 +822,22 @@ class WorkHome:
         def read():
             tasks = board.tasks()
             view = snapshot(board, home_tasks=tasks)
+            returns = work_return.load(board)
             group = [
                 t for t in tasks if _matches(t, query)
                 and (view.matches_filter(t, kind) if kind else (t.status == "done") == show_done)
             ]
+            group = work_return.due_first(group, work_return.due(returns, board.now()))
             selected = next((t for t in group if t.id == selected_id), group[0] if group else None)
             steps = previous_steps(board, selected, changed=view.state(selected) not in CURRENT) if selected else ()
             suggestions = suggestion_count(board, selected) if selected else 0
-            return view, group, selected, steps, suggestions
+            return view, group, selected, steps, suggestions, returns
 
         def display(data):
             self._auto_read = False
             action, self._after_read = self._after_read, None
             if action:
-                view, _, selected, _, _ = data
+                view, _, selected, *_ = data
                 same = selected == self.selected
                 if same and selected:
                     same = (
@@ -832,7 +857,7 @@ class WorkHome:
                 )
             if (
                 automatic and not self._read_failed and data[0] == getattr(self, "view", None)
-                and data[3:] == (self.step_options, self.suggestion_count)
+                and data[3:] == (self.step_options, self.suggestion_count, self._returns)
             ):
                 return
             self._read_failed = False
@@ -840,21 +865,28 @@ class WorkHome:
                 widget = getattr(self, field, None)
                 if widget is not None and widget.winfo_exists():
                     notes[self._load_id] = widget.get()
-            self.view, group, self.selected, self.step_options, self.suggestion_count = data
+            self.view, self._group, self.selected, self.step_options, self.suggestion_count, self._returns = data
             self.tasks = self.view.tasks
             self._listed = True
+            self._due = work_return.due(self._returns, board.now())
+            if self._announced is None:
+                # Already on top of the list the user is looking at.
+                self._announced = self._due
+                self._watch_returns()
             self._show_hint()
             self._show_counts()
             self._show_filters()
             for key, btn in self.draft_buttons.items():
                 enabled = self.selected or (key == "daily" and self.tasks)
                 btn.configure(state="normal" if enabled else "disabled")
-            self._show_list(group)
+            self._show_list(self._group)
             self.right.reset()
             if self.selected:
                 self._show_task(self.selected, self.view.state(self.selected))
                 if focus_next:
                     self._focus_next()
+                elif focus:
+                    self._focus_input(focus)
             else:
                 panel = frame(self.right.body, padx=px(28), pady=px(32))
                 panel.pack(fill="x")
@@ -918,6 +950,85 @@ class WorkHome:
             read, display, failure=failed,
             waiting=None if automatic else "作業と対象ファイルを確認しています…",
         )
+
+    def _watch_returns(self):
+        """Move jobs whose time has come to the top and say so once. Never touches the typed fields."""
+        if self._return_timer is not None:
+            self.root.after_cancel(self._return_timer)
+        self._return_timer = self.root.after(_RETURN_CHECK_MS, self._watch_returns)
+        if not self.board or not self._listed:
+            return
+        now_due = work_return.due(self._returns, self.board.now())
+        if now_due != self._due:
+            self._due = now_due
+            self._group = work_return.due_first(self._group, now_due)
+            self._show_list(self._group)
+            if self.selected and self.selected.id in now_due:
+                self._show_return(self.selected)
+        news = [t for t in self.tasks if t.id in now_due and self._announced.get(t.id) != now_due[t.id]]
+        self._announced = now_due
+        if news:
+            self.announce(news)
+
+    def expect_return(self, task: Task, at: datetime):
+        """Watch a time saved outside the list. Behind the journal or an editor the list is not read again."""
+        if all(known.id != task.id for known in self.tasks):
+            self.tasks = (*self.tasks, task)
+        self._returns = {**self._returns, task.id: at}
+
+    def announce(self, tasks: list[Task]):
+        rest = f"　ほか{len(tasks) - 1}件" if len(tasks) > 1 else ""
+        self.feedback(f"戻る時刻です。「{_short(tasks[0].title, 40)}」{rest}")
+        if self.link:
+            self.link.announce(tasks)
+
+    def _set_return(self, task: Task, at: datetime | None):
+        if self._wait_for_read(lambda: self._set_return(task, at)):
+            return
+        board = self.board
+        message = "戻る時刻を取り消しました。"
+        if at:
+            kept = self.link and self.link.choice.resident
+            limit = "窓を閉じていても通知します。" if kept else "通知はアプリを開いている間だけです。"
+            message = f"{work_return.describe(at, board.now().date())}に知らせます。{limit}"
+        self._run(
+            lambda: work_return.choose(board, task, at),
+            lambda _: self.refresh(task.id, message, focus="return_button"),
+            failure=lambda reason: self.feedback("保存できませんでした。 " + reason, error=True),
+        )
+
+    def pick_return(self, task: Task):
+        if not self._wait_for_read(lambda: self.pick_return(task)):
+            self.return_picker = ReturnPicker(self, task)
+
+    def _show_return(self, task: Task):
+        """One press after pausing. Leaving it alone costs nothing."""
+        row = self.return_row
+        clear(row)
+        at = self._returns.get(task.id)
+        waiting = task.id in self._due
+        text = "戻る時刻"
+        if at:
+            when = work_return.describe(at, self.board.now().date())
+            text = f"戻る時刻です　{when}" if waiting else f"戻る時刻　{when}"
+        row.configure(bg=WARM if waiting else BASE)
+        actions = frame(row, row.cget("bg"))
+        actions.pack(side="right")
+        self.return_buttons = {}
+        offers = [("取り消す", lambda: self._set_return(task, None))] if at else []
+        offers.append(("変更…" if at and not waiting else "日時を指定…", lambda: self.pick_return(task)))
+        if not at or waiting:
+            # The button may be pressed long after it was drawn, so the time is worked out on the press.
+            offers.extend(
+                (name, lambda i=i: self._set_return(task, work_return.presets(self.board.now())[i][1]))
+                for i, (name, _) in reversed(list(enumerate(work_return.presets(self.board.now()))))
+            )
+        for name, command in offers:
+            control = button(actions, name, command, kind="outline", padx=px(7), pady=px(2))
+            control.pack(side="right", padx=(px(4), 0))
+            self.return_buttons[name] = self.right.watch(control, row)
+        self.return_button = control
+        label(row, text, fg=ALERT if waiting else SOFT, bold=waiting, wraplength=px(200)).pack(side="left")
 
     def _show_counts(self):
         confirmed, issues = self.view.today_counts
@@ -996,6 +1107,14 @@ class WorkHome:
             label(face, status + count, fg=ALERT if issues else BRAND if chosen else SOFT, size=9).pack(
                 anchor="w"
             )
+            at = self._returns.get(task.id)
+            if at:
+                waiting = task.id in self._due
+                when = work_return.describe(at, self.board.now().date())
+                label(
+                    face, "戻る時刻です" if waiting else f"戻る時刻　{when}",
+                    fg=ALERT if waiting else SOFT, bold=waiting, size=9,
+                ).pack(anchor="w")
             left = self._remaining(self.view.checks(task))
             upcoming = left.label if left else task.next_step
             if upcoming and task.status != "done":
@@ -1090,6 +1209,10 @@ class WorkHome:
         title = label(title_row, task.title, bold=True, size=15, wraplength=px(350))
         title.pack(side="left", fill="x", expand=True)
         title.bind("<Configure>", lambda e: title.configure(wraplength=max(100, e.width - 3)))
+        if task.status == "paused":
+            self.return_row = frame(panel, BASE, padx=px(8), pady=px(4))
+            self.return_row.pack(fill="x", pady=(0, px(6)))
+            self._show_return(task)
         self._file(panel, task, state)
         chosen = {s.check_id: s.instruction for s in self.step_options if s.selected}
         if self.step_options:
@@ -1308,6 +1431,12 @@ class WorkHome:
     def _show_steps(self, task, state):
         if not self._wait_for_read(lambda: self._show_steps(task, state)):
             self.step_picker = StepPicker(self, task, read_only=state not in CURRENT)
+
+    def show_review(self):
+        from .work_review import ReviewWindow
+
+        if not self._wait_for_read(self.show_review):
+            self.review = ReviewWindow(self)
 
     def show_suggestions(self, task):
         from .work_suggestion_ui import show_suggestions

@@ -446,6 +446,12 @@ def test_native_drop_in_tk_creates_one_task(desktop, tmp_path):
     ctypes.memmove(pointer, block, len(block))
     kernel.GlobalUnlock(handle)
     user.SendMessageW(hwnd, 0x233, handle, 0)
+    # The hook only notes the drop. Tk's own timer hands it to the home a moment later.
+    limit = monotonic() + 8
+    while not home.board.tasks():
+        assert monotonic() < limit
+        home.root.update()
+        sleep(0.01)
     settle(home)
     assert home.board.tasks() == (home.selected,)
     assert home.selected.target == str(path)

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import sqlite3
 import tkinter as tk
+from datetime import timedelta
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
-from . import work_sample
+from . import work_return, work_sample
 from .privacy import PrivacyError
 from .work_drafts import Drafts, _cleaner, check_sources, masking_reason, shared_lines
 from .work_journal import EntryPreview, preview_entry, save_entry
@@ -397,6 +398,52 @@ class StepPicker:
             "選んだ手順を表示しました。判定は未確認のままです。" if ids else "手順の選択を解除しました。",
             win=self.win,
         )
+
+
+class ReturnPicker:
+    def __init__(self, home: WorkHome, task: Task):
+        self.home, self.task = home, task
+        now = home.board.now()
+        self.win = dialog(home.root, "戻る日時を選ぶ", dots(home.root, 420))
+        form = frame(self.win, padx=px(22), pady=px(18))
+        form.grid(sticky="nsew")
+        form.columnconfigure(1, weight=1)
+        label(form, task.title, bold=True, size=13, wraplength=px(370)).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, px(12))
+        )
+        self.days = [now.date() + timedelta(days=n) for n in range(60)]
+        self.day = ttk.Combobox(
+            form, state="readonly", font=(FONT, 11), width=16,
+            values=[f"{d.month}/{d.day}({work_return.WEEKDAYS[d.weekday()]})" for d in self.days],
+        )
+        at = home._returns.get(task.id)
+        # Without a time yet, the likeliest reason to come here is the start of next week.
+        start = at if at and at > now else None
+        day = start.date() if start else now.date() + timedelta(days=7 - now.weekday())
+        self.day.current(min((day - now.date()).days, len(self.days) - 1))
+        self.clock = ttk.Combobox(
+            form, font=(FONT, 11), width=8, values=[f"{h}:{m:02}" for h in range(7, 21) for m in (0, 30)],
+        )
+        self.clock.set(f"{start.hour}:{start:%M}" if start else "9:00")
+        for row, (name, field) in enumerate((("日付", self.day), ("時刻", self.clock)), 1):
+            label(form, name).grid(row=row, column=0, sticky="w", padx=(0, px(14)))
+            field.grid(row=row, column=1, sticky="w", pady=px(5), ipady=px(3))
+        self.info = label(form, "通知は、アプリが動いている間に出ます。", fg=SOFT, wraplength=px(370))
+        self.info.grid(row=3, column=0, columnspan=2, sticky="w", pady=px(8))
+        self.save_button = button(form, "この日時にする", self.save, kind="primary")
+        self.save_button.grid(row=4, column=1, sticky="e", pady=(px(8), 0))
+        self.win.bind("<Return>", lambda _: self.save())
+        self.day.focus_set()
+
+    def save(self):
+        try:
+            at = work_return.parse(self.days[self.day.current()], self.clock.get(), self.home.board.now())
+        except ValueError as exc:
+            self.info.configure(text=str(exc), fg=ALERT)
+            self.clock.focus_set()
+            return
+        self.win.destroy()
+        self.home._set_return(self.task, at)
 
 
 DRAFT_NAMES = {
