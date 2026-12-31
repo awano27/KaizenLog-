@@ -814,6 +814,28 @@ def test_journal_actions_delegate_typed_objects_without_cli_or_stdout(tmp_path: 
     ]
 
 
+def test_conflicting_journal_preview_shows_reason_without_asking_or_writing(tmp_path: Path) -> None:
+    controller, _, view, executor, _, _ = _controller(tmp_path)
+    asked = []
+    view.ask_confirmation = lambda *args: asked.append(args) or True
+    controller.execute_journal(SimpleNamespace(status="conflict", reason="欄が消えるため止めました"))
+    assert view.errors[-1] == "欄が消えるため止めました"
+    assert asked == []
+    assert controller._busy is False
+
+
+def test_finished_operation_replaces_running_status() -> None:
+    view = HomeView(None)
+    shown = []
+    view.status_label = SimpleNamespace(configure=lambda **kwargs: shown.append(kwargs["text"]))
+    view.show_pending("journal_preview")
+    view.show_result(ControllerResult(1, "journal_preview", payload=SimpleNamespace(status="ready")))
+    assert shown == ["状態: journal_preview を実行中", "状態: 予定を作成（未保存）"]
+    view.show_pending("journal_preview")
+    view.show_result(ControllerResult(2, "journal_preview", payload=SimpleNamespace(status="conflict", reason="欄が消えます")))
+    assert shown[-1] == "状態: 競合のため未反映　欄が消えます"
+
+
 def test_preview_and_execution_feedback_preserve_snapshot_and_precondition_details(tmp_path: Path) -> None:
     controller, _, _, _, _, _ = _controller(tmp_path)
     preview = SimpleNamespace(

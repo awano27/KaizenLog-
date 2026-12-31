@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import date, datetime, time as day_time, timedelta, timezone
@@ -425,6 +426,27 @@ def _upsert_sections(content: str, sections: Sequence[tuple[str, str]]) -> str:
     return content
 
 
+_HEADING = re.compile(r"^#{2,6} +(.+?) *$", re.MULTILINE)
+
+
+def _lost_headings(updates: Sequence[PlannedUpdate]) -> tuple[str, ...]:
+    """Headings an existing managed section has and its replacement would drop.
+
+    The full ``generate`` writes parts this path does not build, such as AI work
+    quality, so replacing its section here would silently delete them.
+    """
+    lost: list[str] = []
+    for update in updates:
+        if update.action != "upsert_section" or not update.expected_bytes or not update.new_bytes:
+            continue
+        old, new = (
+            _HEADING.findall((extract_section(raw.decode("utf-8"), update.managed_region or "") or "").replace("\r\n", "\n"))
+            for raw in (update.expected_bytes, update.new_bytes)
+        )
+        lost.extend(heading for heading in old if heading not in new)
+    return tuple(dict.fromkeys(lost))
+
+
 def _planned(cfg: Config, snapshot: SourceSnapshot) -> tuple[tuple[PlannedUpdate, ...], tuple[Precondition, ...]]:
     updates: list[PlannedUpdate] = []
     preconditions: list[Precondition] = []
@@ -513,6 +535,13 @@ def preview_journal(cfg: Config, day: date | None = None, *, now: datetime | Non
     if any(update.target in {"target_day", "next_day"} and update.path is None for update in updates):
         status = "conflict"
         reason = reason or "daily note resolver could not select a path"
+    if status == "ready" and (lost := _lost_headings(updates)):
+        status = "conflict"
+        names = "".join(f"「{name}」" for name in lost[:3]) + (f"ほか{len(lost) - 3}件" if len(lost) > 3 else "")
+        reason = (
+            f"既存の日誌にある{names}が消えるため、作り直しを止めました。"
+            f"`kaizenlog generate --date {target.isoformat()}` で作り直してください。"
+        )
     ledger_path = cfg.operational_db_path
     if ledger_path is not None:
         wal = Path(f"{ledger_path}-wal")
