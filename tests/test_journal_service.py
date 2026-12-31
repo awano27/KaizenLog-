@@ -10,7 +10,7 @@ from kaizenlog.config import Config
 from kaizenlog.collector import ActivityEvent, InputObservation
 from kaizenlog.monthly import aggregate_monthly, load_month_stats
 from kaizenlog.reliability import FailureReason, QualityState
-from kaizenlog.vault import DailyNoteStore
+from kaizenlog.vault import DailyNoteStore, extract_section
 from kaizenlog.setup import SetupOptions
 from kaizenlog.journal_service import (
     _Collected,
@@ -172,6 +172,47 @@ def test_journal_path_effort_is_seen_by_monthly_aggregation(tmp_path: Path, monk
     report = aggregate_monthly(stats, [], year=2026, month=1)
     assert report.days_without_effort == 0
     assert report.project_minutes == {"（未分類）": 60.0}
+
+
+def test_journal_note_shows_effort_before_activity(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    _fixture_source(monkeypatch, cfg)
+    preview = preview_journal(cfg, date(2026, 1, 15))
+    assert execute_journal(cfg, preview).status == "generated"
+    update = next(u for u in preview.planned_updates if u.target == "target_day")
+    assert update.path.read_bytes() == update.new_bytes
+    note = update.path.read_text(encoding="utf-8")
+    effort = extract_section(note, "kaizenlog:effort")
+    assert "| （未分類） | 1h00m | 100% |" in effort
+    assert note.index("kaizenlog:effort:start") < note.index("kaizenlog:activity:start")
+    assert execute_journal(cfg, preview).status == "already_generated"
+
+
+def test_journal_effort_replaces_old_section_and_keeps_handwriting(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    _fixture_source(monkeypatch, cfg)
+    path = next(u.path for u in preview_journal(cfg, date(2026, 1, 15)).planned_updates if u.target == "target_day")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    before = "手書き1\n\n<!-- kaizenlog:effort:start -->\n古い工数\n<!-- kaizenlog:effort:end -->\n\n手書き2\n"
+    path.write_bytes(before.encode("utf-8"))
+    assert execute_journal(cfg, preview_journal(cfg, date(2026, 1, 15))).status == "generated"
+    note = path.read_text(encoding="utf-8")
+    assert "古い工数" not in note
+    assert note.count("kaizenlog:effort:start") == 1
+    assert note.startswith("手書き1\n\n<!-- kaizenlog:effort:start -->")
+    assert "\n\n手書き2\n" in note
+
+
+def test_journal_leaves_effort_section_alone_when_disabled(tmp_path: Path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    cfg.effort.enabled = False
+    _fixture_source(monkeypatch, cfg)
+    path = next(u.path for u in preview_journal(cfg, date(2026, 1, 15)).planned_updates if u.target == "target_day")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    section = "<!-- kaizenlog:effort:start -->\n以前の工数\n<!-- kaizenlog:effort:end -->\n"
+    path.write_bytes(section.encode("utf-8"))
+    assert execute_journal(cfg, preview_journal(cfg, date(2026, 1, 15))).status == "generated"
+    assert path.read_text(encoding="utf-8").startswith(section)
 
 
 def test_none_ops_db_uses_jsonl_receipt(tmp_path: Path, monkeypatch):
@@ -486,7 +527,7 @@ def test_execute_returns_partial_on_second_write_failure(tmp_path: Path, monkeyp
         path.write_text(body, encoding="utf-8")
         return path
 
-    monkeypatch.setattr("kaizenlog.journal_service._write_note_cas", lambda cfg, update, day, body: fail_second(DailyNoteStore(cfg), day, update.managed_region, body))
+    monkeypatch.setattr("kaizenlog.journal_service._write_note_cas", lambda cfg, update, day, sections: fail_second(DailyNoteStore(cfg), day, update.managed_region, sections[-1][1]))
     result = execute_journal(cfg, preview)
     assert result.status == "partial"
     assert len(result.applied_updates) == 1

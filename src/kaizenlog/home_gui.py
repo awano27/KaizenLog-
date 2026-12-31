@@ -1737,7 +1737,8 @@ class HomeView:
         if snapshot is not None:
             rendered = getattr(snapshot, "rendered_markdown", None)
             if rendered:
-                lines.extend(("生成予定本文:", str(rendered)))
+                effort = getattr(snapshot, "effort_markdown", None)
+                lines.extend(("生成予定本文:", *([str(effort)] if effort else []), str(rendered)))
         planned = getattr(payload, "planned_updates", None)
         if planned:
             planned_rows = []
