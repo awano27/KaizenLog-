@@ -374,6 +374,10 @@ def _fmt_ts(iso: str) -> str:
         return iso
 
 
+# 失敗したときだけ runlog に残すコマンド（届いた通知は記録しない）
+_FAILURE_ONLY_COMMANDS = frozenset({"notify"})
+
+
 def render_status(runs: list[dict]) -> str:
     """コマンド別の最終成功・直近の失敗を人間向けにまとめる。"""
     if not runs:
@@ -396,12 +400,16 @@ def render_status(runs: list[dict]) -> str:
         else:
             mark = "❌"
         lines.append(f"## {cmd}")
-        lines.append(f"- 直近の実行: {mark} {_fmt_ts(last['ts'])}"
+        failure_only = cmd in _FAILURE_ONLY_COMMANDS and last_ok is None
+        label = "直近の失敗" if failure_only else "直近の実行"
+        lines.append(f"- {label}: {mark} {_fmt_ts(last['ts'])}"
                      f"（{last.get('duration_seconds', '?')}秒）")
         if last.get("partial") and last.get("note"):
             lines.append(f"- 部分成功: {last['note']}")
         if last_ok:
             lines.append(f"- 最後に成功: {_fmt_ts(last_ok['ts'])}")
+        elif failure_only:
+            lines.append("- 最後に成功: 記録なし（通知は失敗したときだけ記録します）")
         else:
             lines.append("- 最後に成功: なし（一度も成功していません）")
         if not last.get("ok") and last.get("error"):

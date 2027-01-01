@@ -202,3 +202,22 @@ def test_missing_days_empty_dir(tmp_path):
     end = date(2026, 7, 6)
     result = missing_days(tmp_path / "nonexistent", end, lookback=2)
     assert result == [date(2026, 7, 4), date(2026, 7, 5)]
+
+
+def test_render_status_notify_failures_do_not_claim_it_never_succeeded():
+    """通知は失敗だけを記録するため、成功の記録がないことを「未成功」と言わない。"""
+    status = render_status([
+        {"ts": "2026-10-19T08:31:00+09:00", "command": "notify", "ok": False,
+         "duration_seconds": 0.0, "error": "NotificationDeliveryError",
+         "notify_failed": True},
+        {"ts": "2026-11-16T08:31:00+09:00", "command": "run", "ok": False,
+         "duration_seconds": 1.0, "error": "x"},
+    ])
+    notify, run = status.split("## notify")[1].split("## run")
+    assert "一度も成功していません" not in notify
+    assert "直近の失敗: ❌" in notify
+    assert "最後に成功: 記録なし（通知は失敗したときだけ記録します）" in notify
+    assert "NotificationDeliveryError" in notify
+    # 成功も記録するコマンドの表示は変えない
+    assert "最後に成功: なし（一度も成功していません）" in run
+    assert "直近の実行: ❌" in run
